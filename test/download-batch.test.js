@@ -237,6 +237,27 @@ async function testInvalidFilenameRetriesWithSafePath() {
   assert.ok(result.text.indexOf('supersecret') === -1);
 }
 
+async function testSavedPathIsReportedAfterFilenameRetry() {
+  const seen = [];
+  const result = await run([item({
+    filename: 'Chun Refill Patreon Sets-19.jpg',
+    path: 'Patreon_Downloads/20261118_Our Cute Sparkle~/Chun Refill Patreon Sets-19.jpg'
+  })], {
+    maxAttempts: 1,
+    download: async ({ filename }) => {
+      seen.push(filename);
+      if (seen.length === 1) return { ok: false, error: 'Invalid filename' };
+      return { ok: true, id: 9 };
+    }
+  });
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.saved.length, 1);
+  assert.strictEqual(result.saved[0].index, 0);
+  assert.strictEqual(result.saved[0].filename, 'Chun Refill Patreon Sets-19.jpg');
+  assert.strictEqual(result.saved[0].path, 'Patreon_Downloads/174139933/Chun Refill Patreon Sets-19.jpg');
+  assert.ok(JSON.stringify(result.saved).indexOf('token') === -1);
+}
+
 async function testInvalidFilenameStillReported() {
   let downloads = 0;
   let refreshes = 0;
@@ -482,6 +503,7 @@ testSuccessAfterRefresh()
   .then(testFantiaRetriesWithoutRefresh)
   .then(testUnsafePathIsSavedWithoutRefresh)
   .then(testInvalidFilenameRetriesWithSafePath)
+  .then(testSavedPathIsReportedAfterFilenameRetry)
   .then(testInvalidFilenameStillReported)
   .then(testHtmlBodyIsRetried)
   .then(testConcurrency)

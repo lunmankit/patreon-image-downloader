@@ -1,8 +1,18 @@
 # Patreon & Fantia Image Batch Downloader
 
-Manifest V3 extension (v1.14) for Chrome and desktop Firefox. It batch-extracts and downloads high-resolution images from Patreon posts, from Fantia posts the current browser session can already see, and from other gallery pages whose thumbnails point at an original photo.
+Manifest V3 extension (v1.15) for Chrome and desktop Firefox. It batch-extracts and downloads high-resolution images from Patreon posts, from Fantia posts the current browser session can already see, and from other gallery pages whose thumbnails point at an original photo.
 
 A download is finished only after the browser reports that the file was saved. Transient network and server errors are retried. On Patreon, a failure that looks like an expired or rejected media link is refreshed from that post's own media and tried again. While files are still saving, the popup shows a progress bar, how many files are finished, and the name of each file in flight. When the browser reports a known file size, that row also shows bytes received. When every file succeeds, the popup only says so. When some still fail, it lists each filename, a Traditional Chinese reason, and the browser error code. The message does not include the media URL.
+
+Before any file is saved again, the popup checks whether that image was already downloaded. If it was, the Traditional Chinese popup lists how many files and which ones, and waits. Skip downloads only the files that are not already saved. Download again saves the whole batch, still with `conflictAction: uniquify`, so the browser does not overwrite the existing file. Cancel starts nothing. Patreon, Fantia, and other gallery batches share this check.
+
+The check reads completed downloads from `chrome.downloads.search` (the same API in Firefox) and a local ledger of files this extension has successfully saved. Interrupted downloads are ignored. A match is any of:
+
+- The same relative path under `Patreon_Downloads/`, `Fantia_Downloads/`, or `Gallery_Downloads/`, including a browser `file (1)` suffix from an earlier uniquify.
+- The same Patreon media id, or the same content key: a 32-character Patreon file hash (so two renditions of one file match), a Patreon `/file` identity using only `h`, `m`, and `i`, or the URL with signed query parameters and JWT-like path segments removed. A hash key and a `/file` key are not treated as proof that the files differ.
+- The same filename when the folder differs only by sanitizing (spaces, underscores, a trailing `~`), by shortening a long title, or by the post-id folder used after `INVALID_FILENAME`. The same filename in two different posts is not a match. A flat file and a per-post folder match when the post id or the content key agrees, or when the filename is specific rather than a generated name such as `image_001`.
+
+A file that was downloaded and later moved or deleted still produces the warning; the line says the file may no longer be in place. Signed query parameters and share tokens are not stored in the ledger and are not shown in the warning. The recent broad search is capped at 1000 completed downloads per query; a targeted filename search still finds an older file whose saved name matches.
 
 On a supported page, open the popup and scan. The extension collects images (preferring original / download URLs), shows a preview, and can filter by minimum width or height. Optional auto-load scrolls Patreon feeds, and on Fantia it follows listing pagination, before the scan. A single Patreon post page queues only that post's images, even when auto-load is checked. On a creator feed, each image stays with the post it came from. Patreon downloads are saved under `Patreon_Downloads/`. Fantia downloads are saved under `Fantia_Downloads/`.
 
