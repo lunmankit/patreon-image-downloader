@@ -390,6 +390,7 @@
         index: i,
         filename: redact(name),
         path: redact(match.record.path || normalized.path || ''),
+        savePath: confirmedOverwritePath(match.record.path || ''),
         reason: match.reason,
         exists: match.record.exists
       });
@@ -425,10 +426,11 @@
       lines: lines,
       extra: extra,
       extraText: extra ? '以及其他 ' + extra + ' 個檔案。' : '',
-      hint: '比對瀏覽器已完成的下載紀錄，以及這個擴充功能成功存過的檔案。路徑相同，或檔名相同但資料夾名稱略有不同（整理過的名稱、縮短的標題、貼文 ID 資料夾），都算已下載。選擇重新下載後才會再存一次，而且不會自動覆蓋原檔。',
+      hint: '比對瀏覽器已完成的下載紀錄，以及這個擴充功能成功存過的檔案。路徑相同，或檔名相同但資料夾名稱略有不同（整理過的名稱、縮短的標題、貼文 ID 資料夾），都算已下載。不會自動覆蓋原檔。選擇「覆蓋」才會取代上面列出的檔案；新檔案與「仍要重新下載」都會另外儲存，不會覆蓋其他檔案。',
       skipLabel: freshCount
         ? '略過已下載（' + count + '），只下載新的 ' + freshCount + ' 個'
         : '略過，不重新下載',
+      overwriteLabel: overwriteChoiceLabel(count, freshCount),
       forceLabel: '仍要重新下載',
       cancelLabel: '取消',
       freshCount: freshCount,
@@ -445,6 +447,7 @@
       extraText: '',
       hint: '讀取瀏覽器下載紀錄失敗。請選擇要取消，或是仍要下載。',
       skipLabel: '',
+      overwriteLabel: '',
       forceLabel: '仍要下載',
       cancelLabel: '取消',
       freshCount: 0,
@@ -459,6 +462,49 @@
     if (count <= 0) return body;
     const line = '已略過 ' + count + ' 個先前下載過的檔案。';
     return body ? line + '\n' + body : line;
+  }
+
+  function overwriteChoiceLabel(count, freshCount) {
+    const n = Number(count) || 0;
+    if (n <= 0) return '';
+    const fresh = Number(freshCount) || 0;
+    if (fresh > 0) return '覆蓋已下載（' + n + '），並下載新的 ' + fresh + ' 個';
+    return '覆蓋已下載的 ' + n + ' 個檔案';
+  }
+
+  function confirmedOverwritePath(value) {
+    let text = String(value == null ? '' : value).replace(/\\/g, '/');
+    text = text.replace(/^[A-Za-z]:(?=\/)/, '').replace(/^\/+/, '');
+    const rawParts = text.split('/');
+    if (rawParts.some((part) => part === '..')) return '';
+    const parts = rawParts.filter((part) => part && part !== '.');
+    if (parts.length < 2) return '';
+    const rootName = canonicalRoot(parts[0]);
+    if (!rootName) return '';
+    parts[0] = rootName;
+    return parts.join('/');
+  }
+
+  function applyOverwriteChoice(items, existing) {
+    const targets = new Map();
+    const listed = Array.isArray(existing) ? existing : [];
+    for (let i = 0; i < listed.length; i++) {
+      const entry = listed[i];
+      if (!entry || entry.index == null) continue;
+      const target = confirmedOverwritePath(entry.savePath || '');
+      if (target) targets.set(entry.index, target);
+    }
+    const planned = Array.isArray(items) ? items : [];
+    return planned.map((item, index) => {
+      const copy = Object.assign({}, item || {});
+      if (!targets.has(index)) {
+        copy.conflictAction = 'uniquify';
+        return copy;
+      }
+      copy.conflictAction = 'overwrite';
+      copy.path = targets.get(index);
+      return copy;
+    });
   }
 
   function nothingNewText(skipped) {
@@ -601,6 +647,7 @@
     findDuplicates: findDuplicates,
     warningModel: warningModel,
     uncertainModel: uncertainModel,
+    applyOverwriteChoice: applyOverwriteChoice,
     withSkipNote: withSkipNote,
     nothingNewText: nothingNewText,
     historyQueries: historyQueries,
