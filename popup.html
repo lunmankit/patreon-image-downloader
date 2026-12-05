@@ -112,6 +112,58 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+    #status:empty {
+      display: none;
+    }
+    #download-progress {
+      margin-bottom: 8px;
+    }
+    #progress-label {
+      font-size: 12px;
+      font-weight: bold;
+      color: #333;
+      margin-bottom: 4px;
+    }
+    #progress-track {
+      height: 6px;
+      background: #e6e6e6;
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    #progress-fill {
+      height: 100%;
+      width: 0;
+      background: #ff424d;
+      border-radius: 99px;
+      transition: width 0.2s ease;
+    }
+    #progress-files {
+      margin-top: 4px;
+      font-size: 11px;
+      color: #555;
+      line-height: 1.35;
+    }
+    .progress-caption {
+      color: #777;
+      margin-bottom: 1px;
+    }
+    .progress-file {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      align-items: baseline;
+    }
+    .progress-file-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .progress-file-bytes {
+      flex: none;
+      color: #777;
+      font-variant-numeric: tabular-nums;
+    }
     #preview-container {
       max-height: 200px;
       overflow-y: auto;
@@ -187,6 +239,13 @@
   </div>
 
   <div id="status">準備就緒</div>
+  <div id="download-progress" hidden>
+    <div id="progress-label"></div>
+    <div id="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="" aria-label="下載進度">
+      <div id="progress-fill"></div>
+    </div>
+    <div id="progress-files"></div>
+  </div>
   <button id="probe-btn" type="button" class="secondary" style="display:none;">授權並確認其餘網頁</button>
   <button id="download-btn" style="display:none;">下載符合條件圖片 (<span id="count">0</span>)</button>
   <div id="preview-container"></div>

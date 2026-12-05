@@ -8,6 +8,11 @@
 // separately. The status text keeps the raw reason code so a later failure
 // is diagnosable, and it never includes the media URL.
 //
+// While a batch is running, progress names the files in flight and, when the
+// caller supplies bytesReceived with a positive totalBytes, the received
+// size. Unknown sizes stay blank. Filenames are redacted the same way as
+// failure lines. The popup turns that snapshot into the progress bar.
+//
 // A path Chrome or Firefox rejects (INVALID_FILENAME) is not a dead end:
 // the relative path is sanitized per segment first, and one failure is
 // tried again under a different safe path. The media URL is not refreshed
@@ -215,6 +220,71 @@
     return retrying ? base + '（正在重試）' : base;
   }
 
+  function formatByteCount(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n < 0) return '';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let value = n;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit += 1;
+    }
+    if (unit === 0) return Math.round(value) + ' B';
+    const rounded = value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
+    const shown = String(rounded).replace(/\.0$/, '');
+    return shown + ' ' + units[unit];
+  }
+
+  function knownByteLine(received, total) {
+    const got = Number(received);
+    const size = Number(total);
+    if (!Number.isFinite(got) || got < 0) return null;
+    if (!Number.isFinite(size) || size <= 0) return null;
+    const shown = Math.min(got, size);
+    return {
+      fraction: shown / size,
+      text: formatByteCount(shown) + ' / ' + formatByteCount(size)
+    };
+  }
+
+  function describeProgress(state) {
+    const settled = Math.max(0, Number(state && state.settled) || 0);
+    const total = Math.max(0, Number(state && state.total) || 0);
+    const active = Array.isArray(state && state.active) ? state.active : [];
+    let retrying = !!(state && state.retrying);
+    let partial = 0;
+    const files = [];
+    for (let i = 0; i < active.length; i++) {
+      const entry = active[i] || {};
+      if (entry.retrying) retrying = true;
+      const line = knownByteLine(entry.bytesReceived, entry.totalBytes);
+      if (line && line.fraction > 0) partial += line.fraction;
+      files.push({
+        name: redactSecrets(entry.filename || '未命名檔案'),
+        bytes: line ? line.text : ''
+      });
+    }
+    let percent = 0;
+    if (total > 0) {
+      const ratio = Math.max(0, Math.min(1, (settled + partial) / total));
+      percent = Math.round(ratio * 100);
+      if (settled < total && percent >= 100) percent = 99;
+      if (settled >= total) percent = 100;
+    }
+    const label = progressText(settled, total, retrying);
+    return {
+      settled: settled,
+      total: total,
+      failed: Math.max(0, Number(state && state.failed) || 0),
+      retrying: retrying,
+      percent: percent,
+      files: files,
+      label: label,
+      text: label
+    };
+  }
+
   function resultText(failed) {
     if (!failed || !failed.length) return SUCCESS_TEXT;
     return failureSummary(failed);
@@ -294,7 +364,10 @@
         } else {
           let finished = null;
           try {
-            finished = await opts.wait(started.id);
+            finished = await opts.wait(started.id, function (info) {
+              if (typeof opts.onBytes !== 'function' || !info) return;
+              try { opts.onBytes(info); } catch (e) {}
+            });
           } catch (e) {
             finished = { ok: false, error: (e && e.message) || String(e) };
           }
@@ -365,33 +438,65 @@
     const concurrency = Math.max(1, Number(options.concurrency) || DEFAULT_CONCURRENCY);
     const failed = [];
     let settled = 0;
+    const active = new Map();
 
-    function emit(retrying) {
+    function emit() {
       if (typeof options.onProgress !== 'function') return;
-      options.onProgress({
+      const current = [];
+      active.forEach(function (entry) {
+        current.push({
+          filename: entry.filename,
+          bytesReceived: entry.bytesReceived,
+          totalBytes: entry.totalBytes,
+          retrying: entry.retrying
+        });
+      });
+      options.onProgress(describeProgress({
         settled: settled,
         total: list.length,
         failed: failed.length,
-        retrying: !!retrying,
-        text: progressText(settled, list.length, !!retrying)
-      });
+        active: current
+      }));
     }
 
     if (!list.length) {
       return { ok: true, failed: [], succeeded: 0, text: SUCCESS_TEXT };
     }
 
-    emit(false);
+    emit();
     let cursor = 0;
-    const workerOptions = Object.assign({}, options, {
-      noteRetry: function () { emit(true); }
-    });
 
     async function worker() {
       while (cursor < list.length) {
-        const item = list[cursor];
+        const index = cursor;
+        const item = list[index];
         cursor += 1;
-        const outcome = await runOne(item, workerOptions);
+        const entry = {
+          filename: displayName(item),
+          bytesReceived: 0,
+          totalBytes: 0,
+          retrying: false
+        };
+        active.set(index, entry);
+        emit();
+        const outcome = await runOne(item, Object.assign({}, options, {
+          noteRetry: function () {
+            entry.retrying = true;
+            emit();
+          },
+          onBytes: function (info) {
+            const received = Number(info && info.bytesReceived);
+            const fileTotal = Number(info && info.totalBytes);
+            if (!Number.isFinite(received) || received < 0) return;
+            if (!Number.isFinite(fileTotal) || fileTotal <= 0) return;
+            const shown = Math.min(received, fileTotal);
+            if (shown === entry.bytesReceived && fileTotal === entry.totalBytes) return;
+            entry.bytesReceived = shown;
+            entry.totalBytes = fileTotal;
+            emit();
+          }
+        }));
+        active.delete(index);
         settled += 1;
         if (!outcome.ok) {
           failed.push({
@@ -400,7 +505,7 @@
             detail: outcome.detail
           });
         }
-        emit(false);
+        emit();
       }
     }
 
@@ -426,6 +531,7 @@
     planRecovery: planRecovery,
     failureSummary: failureSummary,
     progressText: progressText,
+    describeProgress: describeProgress,
     resultText: resultText,
     isNonImageBody: isNonImageBody,
     runDownloadBatch: runDownloadBatch
