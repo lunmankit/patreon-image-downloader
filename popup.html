@@ -92,6 +92,51 @@
       color: #9d1c28;
       font-weight: bold;
     }
+    #duplicate-warning {
+      background: #fff;
+      border: 1px solid #e0b4b8;
+      border-radius: 6px;
+      padding: 8px;
+      margin-bottom: 8px;
+    }
+    #duplicate-title {
+      font-size: 12px;
+      font-weight: bold;
+      color: #9d1c28;
+      line-height: 1.4;
+      margin-bottom: 6px;
+    }
+    #duplicate-list {
+      max-height: 140px;
+      overflow-y: auto;
+      border: 1px solid #eee;
+      border-radius: 4px;
+      padding: 4px 6px;
+      margin-bottom: 6px;
+    }
+    .duplicate-file {
+      margin-bottom: 4px;
+    }
+    .duplicate-name {
+      font-size: 11px;
+      font-weight: bold;
+      color: #333;
+      word-break: break-all;
+    }
+    .duplicate-meta {
+      font-size: 10px;
+      color: #777;
+      line-height: 1.35;
+      word-break: break-all;
+    }
+    #duplicate-warning button {
+      white-space: normal;
+      line-height: 1.35;
+      margin-bottom: 6px;
+    }
+    #duplicate-warning button:last-child {
+      margin-bottom: 0;
+    }
     button.secondary {
       background: #fff;
       color: #9d1c28;
@@ -239,6 +284,14 @@
   </div>
 
   <div id="status">準備就緒</div>
+  <div id="duplicate-warning" hidden>
+    <div id="duplicate-title"></div>
+    <div id="duplicate-list"></div>
+    <p id="duplicate-hint" class="hint"></p>
+    <button type="button" id="duplicate-skip-btn"></button>
+    <button type="button" id="duplicate-force-btn" class="secondary"></button>
+    <button type="button" id="duplicate-cancel-btn" class="secondary"></button>
+  </div>
   <div id="download-progress" hidden>
     <div id="progress-label"></div>
     <div id="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="" aria-label="下載進度">
@@ -253,6 +306,7 @@
   <script src="download-path.js"></script>
   <script src="patreon-media.js"></script>
   <script src="download-batch.js"></script>
+  <script src="download-history.js"></script>
   <script src="gallery-scan.js"></script>
   <script src="popup.js"></script>
 </body>

@@ -20,6 +20,7 @@ FILES = (
     "background.js",
     "content.js",
     "download-batch.js",
+    "download-history.js",
     "download-path.js",
     "fantia.js",
     "feed-autoload.js",

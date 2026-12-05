@@ -59,6 +59,16 @@ const countEl = document.getElementById('count');
 const previewContainer = document.getElementById('preview-container');
 const probeBtn = document.getElementById('probe-btn');
 const autoLoadRow = document.getElementById('auto-load-row');
+const duplicateWarningEl = document.getElementById('duplicate-warning');
+const duplicateTitleEl = document.getElementById('duplicate-title');
+const duplicateListEl = document.getElementById('duplicate-list');
+const duplicateHintEl = document.getElementById('duplicate-hint');
+const duplicateSkipBtn = document.getElementById('duplicate-skip-btn');
+const duplicateForceBtn = document.getElementById('duplicate-force-btn');
+const duplicateCancelBtn = document.getElementById('duplicate-cancel-btn');
+let pendingBatch = null;
+let historyCheck = 0;
+let checkingHistory = false;
 
 // Load saved filter and auto-load preferences
 const savedSize = localStorage.getItem('patreon_min_size') || '400';
@@ -144,7 +154,9 @@ sizeFilter.addEventListener('input', () => {
   const minSize = parseInt(sizeFilter.value, 10);
   sizeVal.innerText = `${minSize} px`;
   localStorage.setItem('patreon_min_size', minSize);
+  const changed = invalidateDuplicatePrompt();
   applyFilterAndRender();
+  if (changed) statusEl.innerText = '篩選條件已變更，請再按一次下載。';
 });
 
 // Persist auto-load setting
@@ -153,8 +165,10 @@ autoLoadCb.addEventListener('change', () => {
 });
 
 function refreshFolderChoice() {
+  const folderChanged = invalidateDuplicatePrompt();
   if (allExtractedImages.length) applyFilterAndRender();
   else updateFolderUi();
+  if (folderChanged) statusEl.innerText = '下載資料夾已變更，請再按一次下載。';
 }
 
 folderModeSelect.addEventListener('change', () => {
@@ -234,6 +248,13 @@ chrome.runtime.onMessage.addListener((msg) => {
     statusEl.innerText = msg.text;
     resetTimeoutTimer();
   } else if (msg.type === 'SCAN_COMPLETE') {
+    if (checkingHistory || pendingBatch) {
+      historyCheck += 1;
+      pendingBatch = null;
+      checkingHistory = false;
+      downloadBusy = false;
+      if (duplicateWarningEl) duplicateWarningEl.hidden = true;
+    }
     if (timeoutTimer) clearTimeout(timeoutTimer);
     scanBtn.disabled = false;
 
@@ -668,32 +689,183 @@ function clearDownloadProgress() {
   if (progressLabelEl) progressLabelEl.textContent = '';
 }
 
-downloadBtn.addEventListener('click', () => {
-  if (filteredImages.length === 0 || downloadBusy) return;
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    const timer = setTimeout(() => finish(reject, new Error('timeout')), ms);
+    promise.then((value) => finish(resolve, value), (err) => finish(reject, err));
+  });
+}
 
-  const plan = currentPlan();
+function chromeCallback(invoke) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err instanceof Error ? err : new Error(String(err && err.message || err)));
+      else resolve(value);
+    };
+    try {
+      const returned = invoke((value) => {
+        const err = chrome.runtime && chrome.runtime.lastError;
+        if (err) finish(new Error(err.message || String(err)));
+        else finish(null, value);
+      });
+      if (returned && typeof returned.then === 'function') {
+        returned.then((value) => finish(null, value), (err) => finish(err));
+      }
+    } catch (e) {
+      finish(e);
+    }
+  });
+}
+
+function runHistoryQuery(query) {
+  const search = chrome.downloads && chrome.downloads.search;
+  if (typeof search !== 'function') return Promise.reject(new Error('downloads.search unavailable'));
+  const attempt = (next) => chromeCallback((done) => search.call(chrome.downloads, next, done));
+  return attempt(query).catch((err) => {
+    if (!query.orderBy) throw err;
+    const retry = Object.assign({}, query);
+    delete retry.orderBy;
+    return attempt(retry);
+  });
+}
+
+function collectPriorDownloads(items) {
+  const historyApi = globalThis.DownloadHistory;
+  const leaves = items.map((item) => item.filename || (item.path ? String(item.path).split('/').pop() : ''));
+  const queries = historyApi.historyQueries(leaves);
+  const history = [];
+  const seen = new Set();
+  let failed = 0;
+  let chain = Promise.resolve();
+  queries.forEach((query) => {
+    chain = chain.then(() => runHistoryQuery(query).then((batch) => {
+      const list = Array.isArray(batch) ? batch : [];
+      list.forEach((item) => {
+        const id = item && item.id != null ? String(item.id) : String(item && item.filename || '');
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        history.push(item);
+      });
+    }).catch(() => {
+      failed += 1;
+    }));
+  });
+  return chain.then(() => {
+    if (!chrome.storage || !chrome.storage.local) {
+      return { history: history, ledger: [], failed: failed > 0 };
+    }
+    return chromeCallback((done) => chrome.storage.local.get(['downloadLedger'], done)).then((data) => {
+      const ledger = data && Array.isArray(data.downloadLedger) ? data.downloadLedger : [];
+      return { history: history, ledger: ledger, failed: failed > 0 };
+    }).catch(() => ({ history: history, ledger: [], failed: failed > 0 }));
+  });
+}
+
+function rememberDownloads(items, saved) {
+  const historyApi = globalThis.DownloadHistory;
+  if (!historyApi || typeof historyApi.ledgerEntry !== 'function' || !Array.isArray(saved) || !saved.length) {
+    return Promise.resolve();
+  }
+  if (!chrome.storage || !chrome.storage.local) return Promise.resolve();
+  const additions = [];
+  saved.forEach((entry) => {
+    const item = items[entry.index];
+    if (!item) return;
+    const row = historyApi.ledgerEntry(item, entry.path || item.path);
+    if (row) additions.push(row);
+  });
+  if (!additions.length) return Promise.resolve();
+  return chromeCallback((done) => chrome.storage.local.get(['downloadLedger'], done)).then((data) => {
+    const existing = data && Array.isArray(data.downloadLedger) ? data.downloadLedger : [];
+    const next = historyApi.mergeLedger(existing, additions);
+    return chromeCallback((done) => chrome.storage.local.set({ downloadLedger: next }, done));
+  }).catch(() => {});
+}
+
+function hideDuplicateWarning() {
+  if (duplicateWarningEl) duplicateWarningEl.hidden = true;
+  if (downloadBtn && filteredImages.length) downloadBtn.style.display = 'block';
+}
+
+function unlockDownload() {
+  downloadBusy = false;
+  checkingHistory = false;
+  pendingBatch = null;
+  hideDuplicateWarning();
+  if (scanBtn) scanBtn.disabled = false;
   updateFolderUi();
-  if (!plan.ok || !plan.paths || plan.paths.length !== filteredImages.length) {
-    statusEl.innerText = '資料夾路徑過長，無法儲存。請縮短名稱後再下載。';
-    return;
-  }
+}
 
+function invalidateDuplicatePrompt() {
+  if (!checkingHistory && !pendingBatch) return false;
+  historyCheck += 1;
+  const hadPrompt = !!pendingBatch;
+  checkingHistory = false;
+  if (!hadPrompt) return true;
+  pendingBatch = null;
+  unlockDownload();
+  return true;
+}
+
+function showDuplicateWarning(model) {
+  if (!duplicateWarningEl || !model) return;
+  duplicateTitleEl.textContent = model.title || '';
+  duplicateHintEl.textContent = model.hint || '';
+  duplicateListEl.textContent = '';
+  const lines = Array.isArray(model.lines) ? model.lines : [];
+  lines.forEach((line) => {
+    const row = document.createElement('div');
+    row.className = 'duplicate-file';
+    const name = document.createElement('div');
+    name.className = 'duplicate-name';
+    name.textContent = line && line.name ? line.name : '未命名檔案';
+    const meta = document.createElement('div');
+    meta.className = 'duplicate-meta';
+    const bits = [];
+    if (line && line.path) bits.push(line.path);
+    if (line && line.note) bits.push(line.note);
+    meta.textContent = bits.join(' — ');
+    row.appendChild(name);
+    row.appendChild(meta);
+    duplicateListEl.appendChild(row);
+  });
+  if (model.extraText) {
+    const more = document.createElement('div');
+    more.className = 'duplicate-meta';
+    more.textContent = model.extraText;
+    duplicateListEl.appendChild(more);
+  }
+  duplicateListEl.hidden = !lines.length && !model.extraText;
+  if (model.skipLabel) {
+    duplicateSkipBtn.hidden = false;
+    duplicateSkipBtn.textContent = model.skipLabel;
+  } else if (duplicateSkipBtn) {
+    duplicateSkipBtn.hidden = true;
+  }
+  duplicateForceBtn.textContent = model.forceLabel || '仍要重新下載';
+  duplicateCancelBtn.textContent = model.cancelLabel || '取消';
+  duplicateWarningEl.hidden = false;
+  if (downloadBtn) downloadBtn.style.display = 'none';
+  clearDownloadProgress();
+  statusEl.textContent = '';
+}
+
+function runBatch(items, skippedCount) {
   const batch = globalThis.DownloadBatch;
-  if (!batch || typeof batch.runDownloadBatch !== 'function') {
-    statusEl.innerText = '下載元件未載入，請重新載入擴充功能後再試。';
-    return;
-  }
-
-  const kind = pageKind(currentPageUrl);
-  const items = filteredImages.map((img, index) => ({
-    url: img.url,
-    filename: img.filename,
-    path: plan.paths[index],
-    mediaId: img.mediaId ? String(img.mediaId) : '',
-    postId: img.postId ? String(img.postId) : '',
-    canRefresh: kind === 'patreon' && !!(img.mediaId || img.postId)
-  }));
-
+  pendingBatch = null;
+  checkingHistory = false;
+  hideDuplicateWarning();
+  if (scanBtn) scanBtn.disabled = false;
   downloadBusy = true;
   downloadBtn.disabled = true;
   renderDownloadProgress(batch.describeProgress({
@@ -714,13 +886,19 @@ downloadBtn.addEventListener('click', () => {
       renderDownloadProgress(progress);
     }
   }).then((result) => {
-    downloadBusy = false;
+    const remember = rememberDownloads(items, result && result.saved);
     clearDownloadProgress();
     statusEl.innerText = result && result.text ? result.text : '所有圖片已成功下載！';
-    updateFolderUi();
+    if (skippedCount && globalThis.DownloadHistory && typeof DownloadHistory.withSkipNote === 'function') {
+      statusEl.innerText = DownloadHistory.withSkipNote(statusEl.innerText, skippedCount);
+    }
     try {
       chrome.runtime.sendMessage({ type: 'DOWNLOAD_COMPLETE' });
     } catch (e) {}
+    withTimeout(Promise.resolve(remember), 3000).finally(() => {
+      downloadBusy = false;
+      updateFolderUi();
+    });
   }).catch((err) => {
     downloadBusy = false;
     clearDownloadProgress();
@@ -728,4 +906,110 @@ downloadBtn.addEventListener('click', () => {
     statusEl.innerText = '下載失敗：' + message;
     updateFolderUi();
   });
+}
+
+function presentDuplicateChoice(items, found, uncertain) {
+  const history = globalThis.DownloadHistory;
+  if (uncertain) {
+    pendingBatch = { items: items, uncertain: true, freshIndexes: new Set(), existingCount: 0 };
+    showDuplicateWarning(history.uncertainModel());
+    return;
+  }
+  pendingBatch = {
+    items: items,
+    uncertain: false,
+    freshIndexes: new Set(found.fresh.map((entry) => entry.index)),
+    existingCount: found.existing.length
+  };
+  showDuplicateWarning(history.warningModel(found));
+}
+
+downloadBtn.addEventListener('click', () => {
+  if (filteredImages.length === 0 || downloadBusy) return;
+
+  const plan = currentPlan();
+  updateFolderUi();
+  if (!plan.ok || !plan.paths || plan.paths.length !== filteredImages.length) {
+    statusEl.innerText = '資料夾路徑過長，無法儲存。請縮短名稱後再下載。';
+    return;
+  }
+
+  const batch = globalThis.DownloadBatch;
+  const history = globalThis.DownloadHistory;
+  if (!batch || typeof batch.runDownloadBatch !== 'function' || !history || typeof history.findDuplicates !== 'function') {
+    statusEl.innerText = '下載元件未載入，請重新載入擴充功能後再試。';
+    return;
+  }
+
+  const kind = pageKind(currentPageUrl);
+  const items = filteredImages.map((img, index) => ({
+    url: img.url,
+    filename: img.filename,
+    path: plan.paths[index],
+    mediaId: img.mediaId ? String(img.mediaId) : '',
+    postId: img.postId ? String(img.postId) : '',
+    canRefresh: kind === 'patreon' && !!(img.mediaId || img.postId)
+  }));
+
+  const ticket = historyCheck;
+  downloadBusy = true;
+  checkingHistory = true;
+  downloadBtn.disabled = true;
+  scanBtn.disabled = true;
+  clearDownloadProgress();
+  statusEl.innerText = '正在檢查是否已下載…';
+  withTimeout(collectPriorDownloads(items), 10000).then((prior) => {
+    if (ticket !== historyCheck) {
+      unlockDownload();
+      statusEl.innerText = '下載資料夾已變更，請再按一次下載。';
+      return;
+    }
+    checkingHistory = false;
+    const found = history.findDuplicates(items, prior.history, prior.ledger);
+    if (prior.failed && !found.existing.length) {
+      presentDuplicateChoice(items, found, true);
+      return;
+    }
+    if (found.existing.length) {
+      presentDuplicateChoice(items, found, false);
+      return;
+    }
+    runBatch(items, 0);
+  }).catch(() => {
+    if (ticket !== historyCheck) {
+      unlockDownload();
+      statusEl.innerText = '下載資料夾已變更，請再按一次下載。';
+      return;
+    }
+    checkingHistory = false;
+    presentDuplicateChoice(items, null, true);
+  });
+});
+
+duplicateSkipBtn.addEventListener('click', () => {
+  const pending = pendingBatch;
+  if (!pending || pending.uncertain) return;
+  pendingBatch = null;
+  const fresh = pending.items.filter((item, index) => pending.freshIndexes.has(index));
+  if (!fresh.length) {
+    const note = DownloadHistory.nothingNewText(pending.existingCount);
+    unlockDownload();
+    statusEl.innerText = note;
+    return;
+  }
+  runBatch(fresh, pending.existingCount);
+});
+
+duplicateForceBtn.addEventListener('click', () => {
+  const pending = pendingBatch;
+  if (!pending) return;
+  pendingBatch = null;
+  runBatch(pending.items, 0);
+});
+
+duplicateCancelBtn.addEventListener('click', () => {
+  if (!pendingBatch) return;
+  pendingBatch = null;
+  unlockDownload();
+  statusEl.innerText = '已取消下載。';
 });

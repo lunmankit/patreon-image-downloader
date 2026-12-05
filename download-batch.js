@@ -373,7 +373,7 @@
           }
           const badBody = !!(finished && finished.ok && isNonImageBody(finished.mime));
           if (finished && finished.ok && !badBody) {
-            return { ok: true, filename: displayName(item) };
+            return { ok: true, filename: displayName(item), savedPath: saveAs };
           }
           lastInfo = classifyDownloadError(
             badBody ? 'SERVER_BAD_CONTENT' : ((finished && finished.error) || 'interrupted')
@@ -437,6 +437,7 @@
     const list = Array.isArray(items) ? items : [];
     const concurrency = Math.max(1, Number(options.concurrency) || DEFAULT_CONCURRENCY);
     const failed = [];
+    const saved = [];
     let settled = 0;
     const active = new Map();
 
@@ -460,7 +461,7 @@
     }
 
     if (!list.length) {
-      return { ok: true, failed: [], succeeded: 0, text: SUCCESS_TEXT };
+      return { ok: true, failed: [], succeeded: 0, saved: [], text: SUCCESS_TEXT };
     }
 
     emit();
@@ -498,7 +499,13 @@
         }));
         active.delete(index);
         settled += 1;
-        if (!outcome.ok) {
+        if (outcome.ok) {
+          saved.push({
+            index: index,
+            filename: outcome.filename,
+            path: outcome.savedPath || savePathOf(item)
+          });
+        } else {
           failed.push({
             filename: outcome.filename,
             error: outcome.error,
@@ -518,8 +525,13 @@
       ok: failed.length === 0,
       failed: failed,
       succeeded: list.length - failed.length,
+      saved: saved,
       text: resultText(failed)
     };
+  }
+
+  function savePathOf(item) {
+    return sanitizeDownloadPath((item && (item.path || item.filename)) || '');
   }
 
   root.DownloadBatch = {
