@@ -64,6 +64,7 @@ const duplicateTitleEl = document.getElementById('duplicate-title');
 const duplicateListEl = document.getElementById('duplicate-list');
 const duplicateHintEl = document.getElementById('duplicate-hint');
 const duplicateSkipBtn = document.getElementById('duplicate-skip-btn');
+const duplicateOverwriteBtn = document.getElementById('duplicate-overwrite-btn');
 const duplicateForceBtn = document.getElementById('duplicate-force-btn');
 const duplicateCancelBtn = document.getElementById('duplicate-cancel-btn');
 let pendingBatch = null;
@@ -484,10 +485,11 @@ function startChromeDownload(request) {
       resolve(result);
     };
     try {
+      const action = request && request.conflictAction === 'overwrite' ? 'overwrite' : 'uniquify';
       const returned = chrome.downloads.download({
         url: request.url,
         filename: request.filename,
-        conflictAction: 'uniquify'
+        conflictAction: action
       }, (downloadId) => {
         const err = chrome.runtime.lastError;
         if (err) finish({ ok: false, error: err.message || String(err) });
@@ -852,6 +854,12 @@ function showDuplicateWarning(model) {
   } else if (duplicateSkipBtn) {
     duplicateSkipBtn.hidden = true;
   }
+  if (model.overwriteLabel && duplicateOverwriteBtn) {
+    duplicateOverwriteBtn.hidden = false;
+    duplicateOverwriteBtn.textContent = model.overwriteLabel;
+  } else if (duplicateOverwriteBtn) {
+    duplicateOverwriteBtn.hidden = true;
+  }
   duplicateForceBtn.textContent = model.forceLabel || '仍要重新下載';
   duplicateCancelBtn.textContent = model.cancelLabel || '取消';
   duplicateWarningEl.hidden = false;
@@ -919,7 +927,8 @@ function presentDuplicateChoice(items, found, uncertain) {
     items: items,
     uncertain: false,
     freshIndexes: new Set(found.fresh.map((entry) => entry.index)),
-    existingCount: found.existing.length
+    existingCount: found.existing.length,
+    existing: found.existing
   };
   showDuplicateWarning(history.warningModel(found));
 }
@@ -998,6 +1007,14 @@ duplicateSkipBtn.addEventListener('click', () => {
     return;
   }
   runBatch(fresh, pending.existingCount);
+});
+
+duplicateOverwriteBtn.addEventListener('click', () => {
+  const pending = pendingBatch;
+  if (!pending || pending.uncertain || !globalThis.DownloadHistory) return;
+  pendingBatch = null;
+  const items = DownloadHistory.applyOverwriteChoice(pending.items, pending.existing);
+  runBatch(items, 0);
 });
 
 duplicateForceBtn.addEventListener('click', () => {

@@ -326,7 +326,9 @@
     const opts = options || {};
     const maxAttempts = Math.max(1, Number(opts.maxAttempts) || MAX_ATTEMPTS);
     let url = String(item && item.url || '');
-    let saveAs = sanitizeDownloadPath((item && (item.path || item.filename)) || '');
+    const overwritePath = confirmedOverwriteTarget(item);
+    let conflictAction = overwritePath ? 'overwrite' : 'uniquify';
+    let saveAs = overwritePath || sanitizeDownloadPath((item && (item.path || item.filename)) || '');
     let filenameRetried = false;
     const tried = [];
     let lastInfo = classifyDownloadError('下載沒有開始');
@@ -337,6 +339,8 @@
       const next = alternateSafePath(item, saveAs);
       if (!next || next === saveAs) return false;
       saveAs = next;
+      // The fallback folder was not the file the user agreed to replace.
+      conflictAction = 'uniquify';
       if (typeof opts.noteRetry === 'function') opts.noteRetry();
       return true;
     }
@@ -349,7 +353,8 @@
         try {
           started = await opts.download({
             url: url,
-            filename: saveAs
+            filename: saveAs,
+            conflictAction: conflictAction
           });
         } catch (e) {
           started = { ok: false, error: (e && e.message) || String(e) };
@@ -532,6 +537,23 @@
 
   function savePathOf(item) {
     return sanitizeDownloadPath((item && (item.path || item.filename)) || '');
+  }
+
+  function confirmedOverwriteTarget(item) {
+    if (!item || item.conflictAction !== 'overwrite') return '';
+    let text = String(item.path || '').replace(/\\/g, '/');
+    text = text.replace(/^[A-Za-z]:(?=\/)/, '').replace(/^\/+/, '');
+    const rawParts = text.split('/');
+    if (rawParts.some(function (part) { return part === '..'; })) return '';
+    const parts = rawParts.filter(function (part) {
+      return part && part !== '.';
+    });
+    if (parts.length < 2) return '';
+    const rootName = parts[0];
+    if (rootName !== 'Patreon_Downloads' && rootName !== 'Fantia_Downloads' && rootName !== 'Gallery_Downloads') {
+      return '';
+    }
+    return parts.join('/');
   }
 
   root.DownloadBatch = {

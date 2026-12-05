@@ -258,6 +258,79 @@ async function testSavedPathIsReportedAfterFilenameRetry() {
   assert.ok(JSON.stringify(result.saved).indexOf('token') === -1);
 }
 
+async function testOverwriteReplacesOnlyTheConfirmedPath() {
+  const seen = [];
+  const result = await run([
+    item({
+      conflictAction: 'overwrite',
+      filename: 'card.png',
+      path: 'Patreon_Downloads/20261118_Our_Cute_Sparkle~/card.png',
+      url: 'https://cdn.example/card.png?token-hash=supersecret'
+    }),
+    item({
+      filename: 'new.jpg',
+      path: 'Patreon_Downloads/new.jpg',
+      url: 'https://cdn.example/new.jpg',
+      canRefresh: false,
+      mediaId: '',
+      postId: ''
+    })
+  ], {
+    concurrency: 1,
+    download: async (request) => {
+      seen.push({ filename: request.filename, conflictAction: request.conflictAction });
+      return { ok: true, id: seen.length };
+    }
+  });
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(seen.length, 2);
+  assert.strictEqual(seen[0].conflictAction, 'overwrite');
+  assert.strictEqual(seen[0].filename, 'Patreon_Downloads/20261118_Our_Cute_Sparkle~/card.png');
+  assert.strictEqual(seen[1].conflictAction, 'uniquify');
+  assert.strictEqual(seen[1].filename, 'Patreon_Downloads/new.jpg');
+  assert.strictEqual(result.saved[0].path, 'Patreon_Downloads/20261118_Our_Cute_Sparkle~/card.png');
+}
+
+async function testOverwriteFallbackDoesNotReplaceAnotherPath() {
+  const seen = [];
+  const result = await run([item({
+    conflictAction: 'overwrite',
+    filename: 'card.png',
+    path: 'Patreon_Downloads/bad~/card.png'
+  })], {
+    maxAttempts: 1,
+    download: async (request) => {
+      seen.push({ filename: request.filename, conflictAction: request.conflictAction });
+      if (seen.length === 1) return { ok: false, error: 'Invalid filename' };
+      return { ok: true, id: 4 };
+    }
+  });
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(seen.length, 2);
+  assert.strictEqual(seen[0].conflictAction, 'overwrite');
+  assert.strictEqual(seen[0].filename, 'Patreon_Downloads/bad~/card.png');
+  assert.strictEqual(seen[1].conflictAction, 'uniquify');
+  assert.notStrictEqual(seen[1].filename, seen[0].filename);
+  assert.ok(seen[1].filename.indexOf('174139933') !== -1);
+}
+
+async function testTraversalPathIsNotOverwritten() {
+  const seen = [];
+  await run([item({
+    conflictAction: 'overwrite',
+    filename: 'secret.jpg',
+    path: 'Patreon_Downloads/../../secret.jpg'
+  })], {
+    download: async (request) => {
+      seen.push(request);
+      return { ok: true, id: 1 };
+    }
+  });
+  assert.strictEqual(seen[0].conflictAction, 'uniquify');
+  assert.ok(seen[0].filename.indexOf('..') === -1);
+  assert.ok(seen[0].filename.indexOf('Patreon_Downloads/') === 0);
+}
+
 async function testInvalidFilenameStillReported() {
   let downloads = 0;
   let refreshes = 0;
@@ -504,6 +577,9 @@ testSuccessAfterRefresh()
   .then(testUnsafePathIsSavedWithoutRefresh)
   .then(testInvalidFilenameRetriesWithSafePath)
   .then(testSavedPathIsReportedAfterFilenameRetry)
+  .then(testOverwriteReplacesOnlyTheConfirmedPath)
+  .then(testOverwriteFallbackDoesNotReplaceAnotherPath)
+  .then(testTraversalPathIsNotOverwritten)
   .then(testInvalidFilenameStillReported)
   .then(testHtmlBodyIsRetried)
   .then(testConcurrency)

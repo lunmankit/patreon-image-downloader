@@ -1,10 +1,10 @@
 # Patreon & Fantia Image Batch Downloader
 
-Manifest V3 extension (v1.15) for Chrome and desktop Firefox. It batch-extracts and downloads high-resolution images from Patreon posts, from Fantia posts the current browser session can already see, and from other gallery pages whose thumbnails point at an original photo.
+Manifest V3 extension (v1.16) for Chrome and desktop Firefox. It batch-extracts and downloads high-resolution images from Patreon posts, from Fantia posts the current browser session can already see, and from other gallery pages whose thumbnails point at an original photo.
 
 A download is finished only after the browser reports that the file was saved. Transient network and server errors are retried. On Patreon, a failure that looks like an expired or rejected media link is refreshed from that post's own media and tried again. While files are still saving, the popup shows a progress bar, how many files are finished, and the name of each file in flight. When the browser reports a known file size, that row also shows bytes received. When every file succeeds, the popup only says so. When some still fail, it lists each filename, a Traditional Chinese reason, and the browser error code. The message does not include the media URL.
 
-Before any file is saved again, the popup checks whether that image was already downloaded. If it was, the Traditional Chinese popup lists how many files and which ones, and waits. Skip downloads only the files that are not already saved. Download again saves the whole batch, still with `conflictAction: uniquify`, so the browser does not overwrite the existing file. Cancel starts nothing. Patreon, Fantia, and other gallery batches share this check.
+Before any file is saved again, the popup checks whether that image was already downloaded. If it was, the Traditional Chinese popup lists how many files and which ones, and waits. Skip downloads only the files that are not already saved. Download again saves the whole batch with `conflictAction: uniquify`, so the browser keeps the existing file and writes another copy. Overwrite replaces only the listed files, at the path shown in the warning, and still saves any new files with `uniquify`. Cancel starts nothing. Patreon, Fantia, and other gallery batches share this check. Files that were not listed are never overwritten.
 
 The check reads completed downloads from `chrome.downloads.search` (the same API in Firefox) and a local ledger of files this extension has successfully saved. Interrupted downloads are ignored. A match is any of:
 

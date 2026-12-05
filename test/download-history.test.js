@@ -346,18 +346,38 @@ assert.strictEqual(manyModel.lines.length, History.PREVIEW_LIMIT);
 assert.ok(manyModel.extraText.indexOf('以及其他 2 個檔案。') !== -1);
 assert.ok(manyModel.title.indexOf('這 10 個檔案先前都已下載過') !== -1);
 assert.strictEqual(manyModel.skipLabel, '略過，不重新下載');
+assert.strictEqual(manyModel.overwriteLabel, '覆蓋已下載的 10 個檔案');
 assert.strictEqual(manyModel.forceLabel, '仍要重新下載');
 assert.strictEqual(manyModel.cancelLabel, '取消');
 assert.ok(manyModel.hint.indexOf('不會自動覆蓋') !== -1);
+assert.ok(JSON.stringify(manyModel).indexOf('savePath') === -1);
 
 const partialModel = History.warningModel(mixed);
 assert.ok(partialModel.title.indexOf('有 1 個檔案先前已下載過') !== -1);
 assert.strictEqual(partialModel.skipLabel, '略過已下載（1），只下載新的 1 個');
+assert.strictEqual(partialModel.overwriteLabel, '覆蓋已下載（1），並下載新的 1 個');
 assert.ok(partialModel.lines[0].note.indexOf('路徑相同') !== -1);
+
+const overwritePlan = History.applyOverwriteChoice([
+  { path: 'Patreon_Downloads/20261026_New/card.png', filename: 'card.png', url: 'https://cdn.example/a.jpg?token-hash=supersecret' },
+  { path: 'Patreon_Downloads/new.jpg', filename: 'new.jpg', url: 'https://cdn.example/b.jpg' }
+], [
+  { index: 0, savePath: 'Patreon_Downloads/20261118_Our_Cute_Sparkle~/card.png' },
+  { index: 1, savePath: 'Patreon_Downloads/../../secret.jpg' }
+]);
+assert.strictEqual(overwritePlan[0].conflictAction, 'overwrite');
+assert.strictEqual(overwritePlan[0].path, 'Patreon_Downloads/20261118_Our_Cute_Sparkle~/card.png');
+assert.strictEqual(overwritePlan[1].conflictAction, 'uniquify');
+assert.strictEqual(overwritePlan[1].path, 'Patreon_Downloads/new.jpg');
+assert.ok(overwritePlan[0].path.indexOf('supersecret') === -1);
+assert.ok(overwritePlan[1].path.indexOf('token') === -1);
+assert.strictEqual(mixed.existing[0].savePath, 'Patreon_Downloads/keep.jpg');
+assert.ok(JSON.stringify(mixed).indexOf('supersecret') === -1);
 
 const uncertain = History.uncertainModel();
 assert.strictEqual(uncertain.uncertain, true);
 assert.strictEqual(uncertain.skipLabel, '');
+assert.strictEqual(uncertain.overwriteLabel, '');
 assert.strictEqual(uncertain.forceLabel, '仍要下載');
 assert.ok(uncertain.title.indexOf('無法確認') !== -1);
 
@@ -417,13 +437,17 @@ assert.ok(popupHtml.indexOf('download-batch.js') < popupHtml.indexOf('download-h
 assert.ok(popupHtml.indexOf('download-history.js') < popupHtml.indexOf('popup.js'));
 assert.ok(popupHtml.includes('id="duplicate-warning"'));
 assert.ok(popupHtml.includes('id="duplicate-skip-btn"'));
+assert.ok(popupHtml.includes('id="duplicate-overwrite-btn"'));
 assert.ok(popupHtml.includes('id="duplicate-force-btn"'));
 assert.ok(popupHtml.includes('id="duplicate-cancel-btn"'));
 assert.ok(popupJs.includes('history.findDuplicates(items'));
+assert.ok(popupJs.includes('DownloadHistory.applyOverwriteChoice(pending.items, pending.existing)'));
+assert.ok(popupJs.includes('runBatch(pending.items, 0)'));
 assert.ok(popupJs.includes('batch.runDownloadBatch(items'));
 assert.ok(popupJs.includes('chrome.downloads.search'));
 assert.ok(popupJs.includes('downloadLedger'));
-assert.ok(popupJs.includes('conflictAction: \'uniquify\''));
+assert.ok(popupJs.includes("request.conflictAction === 'overwrite'"));
+assert.ok(popupJs.includes("'uniquify'"));
 assert.ok(popupJs.includes('chrome.runtime.lastError'));
 assert.ok(popupJs.includes('chrome.downloads.onChanged'));
 assert.ok(popupJs.includes('仍要重新下載') || popupJs.includes('forceLabel'));
@@ -434,7 +458,7 @@ assert.ok(!popupJs.includes('failedCount'));
 
 const chromeManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const firefoxManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.firefox.json'), 'utf8'));
-assert.strictEqual(chromeManifest.version, '1.15');
-assert.strictEqual(firefoxManifest.version, '1.15');
+assert.strictEqual(chromeManifest.version, '1.16');
+assert.strictEqual(firefoxManifest.version, '1.16');
 
 console.log('download history tests passed');
