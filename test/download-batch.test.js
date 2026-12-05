@@ -339,16 +339,138 @@ async function testProgressStaysQuietOnSuccess() {
   assert.strictEqual(result.text, '所有圖片已成功下載！');
 }
 
+const almost = Batch.describeProgress({
+  settled: 0,
+  total: 1,
+  active: [{ filename: 'big.jpg', bytesReceived: 9990, totalBytes: 10000 }]
+});
+assert.strictEqual(almost.percent, 99);
+assert.strictEqual(almost.label, '下載進度：0 / 1');
+assert.strictEqual(almost.files[0].bytes, '9.8 KB / 9.8 KB');
+
+const doneView = Batch.describeProgress({ settled: 2, total: 2, active: [] });
+assert.strictEqual(doneView.percent, 100);
+assert.strictEqual(doneView.text, '下載進度：2 / 2');
+assert.strictEqual(doneView.files.length, 0);
+
+const secretName = Batch.describeProgress({
+  settled: 0,
+  total: 1,
+  active: [{ filename: 'a.jpg?token-hash=supersecret&token=jwt', bytesReceived: 10, totalBytes: 10 }]
+});
+assert.strictEqual(secretName.files[0].name, 'a.jpg?token-hash=…&token=…');
+assert.ok(JSON.stringify(secretName).indexOf('supersecret') === -1);
+assert.ok(JSON.stringify(secretName).indexOf('jwt') === -1);
+
+const unknownSize = Batch.describeProgress({
+  settled: 1,
+  total: 4,
+  active: [
+    { filename: 'a.jpg', bytesReceived: 500, totalBytes: -1 },
+    { filename: 'b.jpg', bytesReceived: 500, totalBytes: 0 }
+  ]
+});
+assert.strictEqual(unknownSize.files[0].bytes, '');
+assert.strictEqual(unknownSize.files[1].bytes, '');
+assert.strictEqual(unknownSize.percent, 25);
+
+const retryView = Batch.describeProgress({
+  settled: 1,
+  total: 3,
+  active: [{ filename: 'c.jpg', retrying: true, bytesReceived: 0, totalBytes: 0 }]
+});
+assert.strictEqual(retryView.label, '下載進度：1 / 3（正在重試）');
+assert.strictEqual(retryView.text, retryView.label);
+assert.strictEqual(retryView.files[0].name, 'c.jpg');
+assert.strictEqual(retryView.files[0].bytes, '');
+
+async function testLiveProgressNamesBytesAndRetries() {
+  const seen = [];
+  let attempts = 0;
+  const gates = [];
+  const resultPromise = run([
+    item({
+      filename: 'one.jpg',
+      url: 'https://cdn.example/one.jpg?token-hash=supersecret',
+      canRefresh: false,
+      mediaId: '',
+      postId: ''
+    }),
+    item({
+      filename: 'two.jpg',
+      url: 'https://cdn.example/two.jpg?token-hash=supersecret',
+      canRefresh: false,
+      mediaId: '',
+      postId: ''
+    })
+  ], {
+    concurrency: 2,
+    download: async () => {
+      attempts += 1;
+      if (attempts === 1) return { ok: false, error: 'NETWORK_FAILED' };
+      return { ok: true, id: attempts };
+    },
+    wait: (id, onUpdate) => new Promise((resolve) => {
+      assert.strictEqual(typeof onUpdate, 'function');
+      onUpdate({ bytesReceived: id === 2 ? 1024 : 2048, totalBytes: 4096 });
+      onUpdate({ bytesReceived: 50, totalBytes: -1 });
+      gates.push(() => resolve({ ok: true, mime: 'image/jpeg' }));
+    }),
+    onProgress: (progress) => seen.push(progress)
+  });
+  for (let guard = 0; guard < 20 && gates.length < 2; guard++) await flush();
+  assert.strictEqual(gates.length, 2);
+  const mid = seen[seen.length - 1];
+  assert.strictEqual(mid.settled, 0);
+  assert.strictEqual(mid.total, 2);
+  assert.strictEqual(mid.files.length, 2);
+  assert.strictEqual(mid.files[0].name, 'one.jpg');
+  assert.strictEqual(mid.files[1].name, 'two.jpg');
+  assert.ok(mid.files[0].bytes === '1 KB / 4 KB' || mid.files[0].bytes === '2 KB / 4 KB');
+  assert.ok(mid.files[1].bytes === '1 KB / 4 KB' || mid.files[1].bytes === '2 KB / 4 KB');
+  assert.notStrictEqual(mid.files[0].bytes, mid.files[1].bytes);
+  assert.strictEqual(mid.percent, 38);
+  assert.ok(mid.label.indexOf('正在重試') !== -1);
+  assert.ok(mid.text.indexOf('失敗') === -1);
+  assert.ok(mid.text.indexOf('下載結束') === -1);
+  assert.ok(JSON.stringify(mid).indexOf('supersecret') === -1);
+  assert.ok(JSON.stringify(mid).indexOf('https://') === -1);
+  gates.forEach((release) => release());
+  const result = await resultPromise;
+  assert.strictEqual(result.succeeded, 2);
+  assert.strictEqual(result.text, '所有圖片已成功下載！');
+  const last = seen[seen.length - 1];
+  assert.strictEqual(last.settled, 2);
+  assert.strictEqual(last.percent, 100);
+  assert.strictEqual(last.files.length, 0);
+  assert.ok(seen.some((progress) => progress.text === '下載進度：0 / 2'));
+  assert.ok(seen.some((progress) => progress.text === '下載進度：2 / 2'));
+}
+
 const popupJs = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
 const popupHtml = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
 const stage = fs.readFileSync(path.join(root, 'scripts/stage-firefox.py'), 'utf8');
 assert.ok(popupHtml.includes('download-batch.js'));
 assert.ok(popupHtml.indexOf('download-path.js') < popupHtml.indexOf('download-batch.js'));
+assert.ok(popupHtml.includes('id="download-progress"'));
+assert.ok(popupHtml.includes('id="progress-track"'));
+assert.ok(popupHtml.includes('role="progressbar"'));
+assert.ok(popupHtml.includes('id="progress-fill"'));
 assert.ok(popupJs.includes('batch.runDownloadBatch(items'));
 assert.ok(popupJs.includes("typeof batch.runDownloadBatch !== 'function'"));
 assert.ok(popupJs.includes('chrome.downloads.onChanged'));
 assert.ok(popupJs.includes('pageRefreshDownloadUrls'));
 assert.ok(popupJs.includes('plan.paths[index]'));
+assert.ok(popupJs.includes('function renderDownloadProgress'));
+assert.ok(popupJs.includes('function clearDownloadProgress'));
+assert.ok(popupJs.includes('bytesReceived'));
+assert.ok(popupJs.includes('totalBytes'));
+assert.ok(popupJs.includes('DOWNLOAD_BYTE_POLL_MS'));
+assert.ok(popupJs.includes('renderDownloadProgress(progress)'));
+const progressClearedAt = popupJs.indexOf('clearDownloadProgress();');
+const resultStatusAt = popupJs.indexOf('statusEl.innerText = result && result.text');
+assert.ok(progressClearedAt !== -1);
+assert.ok(resultStatusAt > progressClearedAt);
 assert.ok(!popupJs.includes('failedCount'));
 assert.ok(stage.includes('download-batch.js'));
 assert.ok(Batch.isNonImageBody('text/html; charset=utf-8'));
@@ -364,6 +486,7 @@ testSuccessAfterRefresh()
   .then(testHtmlBodyIsRetried)
   .then(testConcurrency)
   .then(testProgressStaysQuietOnSuccess)
+  .then(testLiveProgressNamesBytesAndRetries)
   .then(() => {
     console.log('download batch tests passed');
   })

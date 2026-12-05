@@ -50,6 +50,11 @@ const folderNoteEl = document.getElementById('folder-note');
 const folderWarningEl = document.getElementById('folder-warning');
 const useShortNameBtn = document.getElementById('use-short-name-btn');
 const statusEl = document.getElementById('status');
+const progressEl = document.getElementById('download-progress');
+const progressLabelEl = document.getElementById('progress-label');
+const progressTrackEl = document.getElementById('progress-track');
+const progressFillEl = document.getElementById('progress-fill');
+const progressFilesEl = document.getElementById('progress-files');
 const countEl = document.getElementById('count');
 const previewContainer = document.getElementById('preview-container');
 const probeBtn = document.getElementById('probe-btn');
@@ -484,7 +489,9 @@ function startChromeDownload(request) {
   });
 }
 
-function waitForChromeDownload(id) {
+const DOWNLOAD_BYTE_POLL_MS = 400;
+
+function waitForChromeDownload(id, onUpdate) {
   return new Promise((resolve) => {
     if (id == null) {
       resolve({ ok: false, error: '下載沒有開始' });
@@ -492,22 +499,41 @@ function waitForChromeDownload(id) {
     }
     let settled = false;
     let timer = null;
+    let pollTimer = null;
+    let lastReceived = null;
+    let lastTotal = null;
     const finish = (result) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (pollTimer) clearInterval(pollTimer);
       try { chrome.downloads.onChanged.removeListener(onChanged); } catch (e) {}
       resolve(result);
+    };
+    // onChanged omits bytesReceived in Chrome and Firefox. search() is the
+    // reliable source for bytes received and total size. Unknown totals
+    // (missing or <= 0) are forwarded once; the batch view leaves them blank.
+    const publishBytes = (item) => {
+      if (settled || typeof onUpdate !== 'function' || !item) return;
+      const received = Number(item.bytesReceived);
+      const total = Number(item.totalBytes);
+      if (!Number.isFinite(received) || !Number.isFinite(total)) return;
+      if (received === lastReceived && total === lastTotal) return;
+      lastReceived = received;
+      lastTotal = total;
+      try { onUpdate({ bytesReceived: received, totalBytes: total }); } catch (e) {}
     };
     const lookUp = (fallbackError) => {
       try {
         chrome.downloads.search({ id: id }, (items) => {
+          if (settled) return;
           void chrome.runtime.lastError;
           const item = items && items[0];
           if (!item) {
             if (fallbackError) finish({ ok: false, error: fallbackError });
             return;
           }
+          publishBytes(item);
           if (item.state === 'complete') finish({ ok: true, mime: item.mime || '' });
           else if (item.state === 'interrupted') finish({ ok: false, error: item.error || fallbackError || 'interrupted' });
           else if (fallbackError) finish({ ok: false, error: fallbackError });
@@ -517,7 +543,7 @@ function waitForChromeDownload(id) {
       }
     };
     const onChanged = (delta) => {
-      if (!delta || delta.id !== id) return;
+      if (!delta || delta.id !== id || settled) return;
       const state = delta.state && delta.state.current;
       if (delta.error && delta.error.current && state !== 'complete') {
         finish({ ok: false, error: String(delta.error.current) });
@@ -527,6 +553,9 @@ function waitForChromeDownload(id) {
     };
     try { chrome.downloads.onChanged.addListener(onChanged); } catch (e) {}
     timer = setTimeout(() => lookUp('NETWORK_TIMEOUT'), 120000);
+    if (chrome.downloads && typeof chrome.downloads.search === 'function') {
+      pollTimer = setInterval(() => lookUp(''), DOWNLOAD_BYTE_POLL_MS);
+    }
     lookUp('');
   });
 }
@@ -588,6 +617,57 @@ async function refreshPatreonItem(item) {
   }
 }
 
+function renderDownloadProgress(progress) {
+  if (!progressEl || !progress) return;
+  const label = progress.label || progress.text || '';
+  const percent = Math.max(0, Math.min(100, Math.round(Number(progress.percent) || 0)));
+  const files = Array.isArray(progress.files) ? progress.files : [];
+  progressEl.hidden = false;
+  if (progressLabelEl) progressLabelEl.textContent = label;
+  if (progressFillEl) progressFillEl.style.width = percent + '%';
+  if (progressTrackEl) {
+    progressTrackEl.setAttribute('aria-valuenow', String(percent));
+    progressTrackEl.setAttribute('aria-valuetext', label);
+  }
+  if (progressFilesEl) {
+    progressFilesEl.textContent = '';
+    if (files.length) {
+      const caption = document.createElement('div');
+      caption.className = 'progress-caption';
+      caption.textContent = '正在下載';
+      progressFilesEl.appendChild(caption);
+      files.forEach((file) => {
+        const row = document.createElement('div');
+        row.className = 'progress-file';
+        const name = document.createElement('span');
+        name.className = 'progress-file-name';
+        name.textContent = file && file.name ? file.name : '未命名檔案';
+        name.title = name.textContent;
+        row.appendChild(name);
+        if (file && file.bytes) {
+          const bytes = document.createElement('span');
+          bytes.className = 'progress-file-bytes';
+          bytes.textContent = file.bytes;
+          row.appendChild(bytes);
+        }
+        progressFilesEl.appendChild(row);
+      });
+    }
+  }
+  statusEl.textContent = '';
+}
+
+function clearDownloadProgress() {
+  if (progressEl) progressEl.hidden = true;
+  if (progressFillEl) progressFillEl.style.width = '0%';
+  if (progressTrackEl) {
+    progressTrackEl.setAttribute('aria-valuenow', '0');
+    progressTrackEl.setAttribute('aria-valuetext', '');
+  }
+  if (progressFilesEl) progressFilesEl.textContent = '';
+  if (progressLabelEl) progressLabelEl.textContent = '';
+}
+
 downloadBtn.addEventListener('click', () => {
   if (filteredImages.length === 0 || downloadBusy) return;
 
@@ -616,7 +696,13 @@ downloadBtn.addEventListener('click', () => {
 
   downloadBusy = true;
   downloadBtn.disabled = true;
-  statusEl.innerText = `下載進度：0 / ${items.length}`;
+  renderDownloadProgress(batch.describeProgress({
+    settled: 0,
+    total: items.length,
+    failed: 0,
+    retrying: false,
+    active: []
+  }));
   batch.runDownloadBatch(items, {
     concurrency: batch.DEFAULT_CONCURRENCY,
     download: startChromeDownload,
@@ -625,10 +711,11 @@ downloadBtn.addEventListener('click', () => {
     refreshUrl: refreshPatreonItem,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     onProgress: (progress) => {
-      if (progress && progress.text) statusEl.innerText = progress.text;
+      renderDownloadProgress(progress);
     }
   }).then((result) => {
     downloadBusy = false;
+    clearDownloadProgress();
     statusEl.innerText = result && result.text ? result.text : '所有圖片已成功下載！';
     updateFolderUi();
     try {
@@ -636,6 +723,7 @@ downloadBtn.addEventListener('click', () => {
     } catch (e) {}
   }).catch((err) => {
     downloadBusy = false;
+    clearDownloadProgress();
     const message = err && err.message ? err.message : '未知錯誤';
     statusEl.innerText = '下載失敗：' + message;
     updateFolderUi();
