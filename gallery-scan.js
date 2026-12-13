@@ -11,10 +11,13 @@
 //
 // Direct image URLs (file extension, or a known image-CDN pattern) are queued.
 // Anything that looks like a web page is probed later. The probe may keep a
-// single embedded photo; it never keeps the page URL. Videos, archives,
-// ads, and other documents are dropped. A tiny thumb is not queued when a
-// larger original is present. Missing a strange page is preferred over
-// saving HTML.
+// single embedded photo; it never keeps the page URL. A Piwigo picture page
+// is that one photo: #theMainImage, previous/next thumbs, and a loader.
+// The original file from phpWGOpenWindow wins over a derivative. An
+// action.php?part=e download is kept only after the response is image/*;
+// otherwise the displayed derivative is kept. Videos, archives, ads, and
+// other documents are dropped. A tiny thumb is not queued when a larger
+// original is present. Missing a strange page is preferred over saving HTML.
 (function (root) {
   const IMAGE_EXT = {
     avif: 1, bmp: 1, gif: 1, heic: 1, heif: 1, jfif: 1, jpe: 1, jpeg: 1, jpg: 1,
@@ -207,6 +210,8 @@
     let penalty = 0;
     if (/\/mip\/|\/thumbs?\//.test(path) || /\/thumbnails?\//.test(path)) penalty += 5;
     if (/\/(small|tiny|mini|icons?)\//.test(path)) penalty += 5;
+    // Piwigo derivative suffixes: -th thumb, -sq square, -2s/-xs extra small.
+    if (/(?:\/_data\/i\/|\/i\.php\?)/.test(path) && /-(?:th|sq|2s|xs)\.[a-z0-9]+(?:[?#]|$)/.test(path)) penalty += 5;
     if (/[_-](thumb|thumbnail|small|tiny|mini|mip)s?\b/.test(path)) penalty += 3;
     const baseName = path.split(/[?#]/)[0].split('/').pop() || '';
     const stem = baseName.replace(/\.[a-z0-9]+$/, '');
@@ -495,9 +500,170 @@
     return urls;
   }
 
+  const PIWIGO_SIZE_RANK = { th: 10, sq: 12, '2s': 20, xs: 22, sm: 40, me: 50, la: 60, xl: 70, xx: 80 };
+
+  function escapeRegExp(text) {
+    return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function isPiwigoViewer(html) {
+    const text = String(html || '');
+    if (/\bid\s*=\s*(?:"theMainImage"|'theMainImage'|theMainImage(?:\s|>|\/))/i.test(text)) return true;
+    if (/phpWGOpenWindow\s*\(/.test(text)) return true;
+    if (/\bid\s*=\s*(?:"downloadSwitchLink"|'downloadSwitchLink')/i.test(text)) return true;
+    return false;
+  }
+
+  function jsCallArgs(html, name) {
+    const out = [];
+    const re = new RegExp(escapeRegExp(name) + '\\s*\\(\\s*([\'"])([\\s\\S]*?)\\1', 'g');
+    let match;
+    while ((match = re.exec(String(html || '')))) {
+      if (match[2]) out.push(decodeEntities(match[2]));
+    }
+    return out;
+  }
+
+  function anchorHrefs(html) {
+    const out = [];
+    const re = /<a\b[^>]*>/gi;
+    let match;
+    while ((match = re.exec(String(html || '')))) {
+      const href = attr(match[0], 'href');
+      if (href) out.push(href);
+    }
+    return out;
+  }
+
+  function isPiwigoElementDownload(url) {
+    let parsed;
+    try { parsed = new URL(url); } catch (e) { return false; }
+    const base = (parsed.pathname.split('/').pop() || '').toLowerCase();
+    if (base !== 'action.php') return false;
+    if (!/^\d+$/.test(parsed.searchParams.get('id') || '')) return false;
+    if ((parsed.searchParams.get('part') || '').toLowerCase() !== 'e') return false;
+    return parsed.searchParams.has('download');
+  }
+
+  function piwigoFileRank(url) {
+    let tail = '';
+    try {
+      const parsed = new URL(url);
+      const query = parsed.search ? parsed.search.replace(/^\?/, '') : '';
+      tail = (query && /\.[a-z0-9]+$/i.test(query.split(/[&]/)[0]))
+        ? query.split(/[&]/)[0]
+        : parsed.pathname;
+    } catch (e) {
+      tail = String(url || '');
+    }
+    const base = tail.split('/').pop() || '';
+    const sized = /-([a-z0-9]{2})(?=\.[a-z0-9]+$)/i.exec(base);
+    if (sized && PIWIGO_SIZE_RANK[sized[1].toLowerCase()]) return PIWIGO_SIZE_RANK[sized[1].toLowerCase()];
+    if (/\.(?:avif|bmp|gif|jpe?g|png|webp)$/i.test(base)) return 100;
+    return 0;
+  }
+
+  function usableDirectImage(url) {
+    return !!url && classifyUrl(url) === 'image' && !isAdUrl(url) && !isPlaceholder(url) && !isUiAsset(url);
+  }
+
+  function bestRanked(urls) {
+    let best = '';
+    let bestRank = -1;
+    const seen = {};
+    const list = urls || [];
+    for (let i = 0; i < list.length; i++) {
+      const url = list[i];
+      if (!usableDirectImage(url)) continue;
+      const key = canonical(url);
+      if (!key || seen[key]) continue;
+      seen[key] = true;
+      const rank = piwigoFileRank(url);
+      if (rank > bestRank) {
+        bestRank = rank;
+        best = url;
+      }
+    }
+    return best;
+  }
+
+  function mainImageUrls(html, pageUrl) {
+    const urls = [];
+    const re = /<img\b[^>]*>/gi;
+    let match;
+    while ((match = re.exec(String(html || '')))) {
+      if (attr(match[0], 'id').toLowerCase() !== 'themainimage') continue;
+      const found = urlsFromImgTag(match[0], pageUrl);
+      for (let i = 0; i < found.length; i++) urls.push(found[i]);
+    }
+    return urls;
+  }
+
+  // A Piwigo picture page has one photo plus navigation thumbs and a loader.
+  // Returns the original file when it is already an image URL. A download or
+  // i.php original that is not itself an image URL must be verified by
+  // content-type; fallback is the largest direct derivative on the page.
+  function extractPiwigoViewer(html, pageUrl) {
+    if (!isPiwigoViewer(html)) return null;
+    const source = stripChrome(html);
+    const originals = [];
+    const opened = jsCallArgs(source, 'phpWGOpenWindow');
+    for (let i = 0; i < opened.length; i++) {
+      const url = absolutize(opened[i], pageUrl);
+      if (url) originals.push(url);
+    }
+    const derivatives = mainImageUrls(source, pageUrl);
+    const sized = jsCallArgs(source, 'changeImgSrc');
+    for (let i = 0; i < sized.length; i++) {
+      const url = absolutize(sized[i], pageUrl);
+      if (url) derivatives.push(url);
+    }
+    const downloads = [];
+    const hrefs = anchorHrefs(source);
+    for (let i = 0; i < hrefs.length; i++) {
+      const url = absolutize(hrefs[i], pageUrl);
+      if (url && isPiwigoElementDownload(url)) downloads.push(url);
+    }
+    const originalFile = bestRanked(originals);
+    const displayed = bestRanked(derivatives);
+    if (originalFile) return { url: originalFile, verify: false, fallback: '' };
+    const indirect = [];
+    const seenIndirect = {};
+    for (let i = 0; i < originals.length; i++) {
+      const url = originals[i];
+      if (!url || isAdUrl(url) || isPlaceholder(url) || classifyUrl(url) !== 'page') continue;
+      const key = canonical(url);
+      if (!key || seenIndirect[key]) continue;
+      seenIndirect[key] = true;
+      indirect.push(url);
+    }
+    if (indirect.length === 1) {
+      return { url: indirect[0], verify: true, fallback: displayed || '' };
+    }
+    const seenDownload = {};
+    const uniqueDownloads = [];
+    for (let i = 0; i < downloads.length; i++) {
+      const key = canonical(downloads[i]);
+      if (!key || seenDownload[key]) continue;
+      seenDownload[key] = true;
+      uniqueDownloads.push(downloads[i]);
+    }
+    if (uniqueDownloads.length === 1) {
+      return { url: uniqueDownloads[0], verify: true, fallback: displayed || '' };
+    }
+    if (displayed) return { url: displayed, verify: false, fallback: '' };
+    return null;
+  }
+
   // One clearly embedded photo, or nothing. A list, article, or empty page
   // returns '' so the caller does not download the HTML document.
   function extractSinglePhoto(html, pageUrl) {
+    const viewer = extractPiwigoViewer(html, pageUrl);
+    if (viewer) {
+      if (!viewer.verify && usableDirectImage(viewer.url)) return viewer.url;
+      if (usableDirectImage(viewer.fallback)) return viewer.fallback;
+      if (usableDirectImage(viewer.url)) return viewer.url;
+    }
     const source = stripChrome(html);
     const found = [];
     const seen = {};
@@ -534,6 +700,16 @@
     const htmlLike = mime === 'text/html' || mime === 'application/xhtml+xml' || mime === 'application/xml' || mime === 'text/xml';
     const emptyMime = !mime;
     if (htmlLike || (emptyMime && /^\s*</.test(String(details.html || '')))) {
+      const viewer = extractPiwigoViewer(details.html || '', finalUrl || requested);
+      if (viewer && viewer.url && canonical(viewer.url) !== canonical(finalUrl)) {
+        if (viewer.verify) {
+          const fallback = usableDirectImage(viewer.fallback) ? viewer.fallback : '';
+          return { status: 'verify', url: viewer.url, fallback: fallback, reason: 'download' };
+        }
+        if (usableDirectImage(viewer.url)) {
+          return { status: 'image', url: viewer.url, reason: 'single-photo' };
+        }
+      }
       const photo = extractSinglePhoto(details.html || '', finalUrl || requested);
       if (photo && photo !== canonical(finalUrl) && classifyUrl(photo) === 'image') {
         return { status: 'image', url: photo, reason: 'single-photo' };
@@ -559,6 +735,25 @@
     if (mime.indexOf('image/') === 0) return 'accept';
     if (mime === 'text/html' || mime === 'application/xhtml+xml' || mime === 'text/xml' || mime === 'application/xml' || mime.indexOf('text/') === 0) return 'get';
     return 'skip';
+  }
+
+  // A follow-up response for a download or i.php URL. Accept image bytes.
+  // Otherwise keep the derivative already shown on the picture page.
+  function acceptVerifiedImage(info) {
+    const details = info || {};
+    const mime = String(details.contentType || '').split(';')[0].trim().toLowerCase();
+    const finalUrl = details.finalUrl || '';
+    const imageMime = mime.indexOf('image/') === 0 && mime !== 'image/svg+xml' && mime !== 'image/x-icon' && mime !== 'image/vnd.microsoft.icon';
+    if (imageMime && finalUrl && !isAdUrl(finalUrl) && classifyUrl(finalUrl) !== 'skip' && !isPlaceholder(finalUrl)) {
+      return { status: 'image', url: finalUrl, reason: 'content-type' };
+    }
+    if ((!mime || mime === 'application/octet-stream') && usableDirectImage(finalUrl)) {
+      return { status: 'image', url: finalUrl, reason: 'final-url' };
+    }
+    if (usableDirectImage(details.fallback)) {
+      return { status: 'image', url: details.fallback, reason: 'fallback' };
+    }
+    return { status: 'skip', reason: 'not-image' };
   }
 
   function filenameFor(url, index) {
@@ -983,6 +1178,7 @@
     resolveOpeners: resolveOpeners,
     extractSinglePhoto: extractSinglePhoto,
     decideProbe: decideProbe,
+    acceptVerifiedImage: acceptVerifiedImage,
     filenameFor: filenameFor,
     imageRecord: imageRecord,
     uniqueFilenames: uniqueFilenames,

@@ -231,6 +231,72 @@ async function probeGalleryPages(urls) {
     skipped += 1;
   }
 
+  // HEAD/GET a download or i.php URL and keep it only when the bytes are an
+  // image. No HTML parsing here: an error page must not become a photo.
+  async function confirmImageUrl(url) {
+    const pattern = scan.originMatchPattern(url);
+    if (!pattern) return { contentType: '', finalUrl: '' };
+    const allowed = await containsOrigin(pattern);
+    if (!allowed) return { contentType: '', finalUrl: '', pending: true };
+    let headStatus = 0;
+    let headType = '';
+    let headFinal = url;
+    try {
+      const head = await fetchTimed(url, 'HEAD', 3000);
+      headStatus = head.status;
+      headType = head.headers.get('content-type') || '';
+      headFinal = head.url || url;
+      if (head.body && typeof head.body.cancel === 'function') {
+        try { head.body.cancel(); } catch (e) {}
+      }
+    } catch (e) {
+      headStatus = 0;
+    }
+    const step = typeof scan.interpretHead === 'function'
+      ? scan.interpretHead(headStatus, headType)
+      : 'get';
+    if (step === 'accept') return { contentType: headType, finalUrl: headFinal };
+    if (step === 'skip') return { contentType: '', finalUrl: '' };
+    try {
+      const res = await fetchTimed(url, 'GET', 6000);
+      const contentType = res.headers.get('content-type') || '';
+      const mime = contentType.split(';')[0].trim().toLowerCase();
+      const finalUrl = res.url || url;
+      if (res.body && typeof res.body.cancel === 'function') {
+        try { res.body.cancel(); } catch (e) {}
+      }
+      if (mime.indexOf('image/') === 0 || mime === 'application/octet-stream') {
+        return { contentType: contentType, finalUrl: finalUrl };
+      }
+      return { contentType: '', finalUrl: '' };
+    } catch (e) {
+      return { contentType: '', finalUrl: '' };
+    }
+  }
+
+  async function rememberProbe(decision) {
+    if (!decision || decision.status !== 'verify' || !decision.url) {
+      remember(decision);
+      return;
+    }
+    const checked = await confirmImageUrl(decision.url);
+    if (checked.pending) {
+      const fallback = scan.acceptVerifiedImage({
+        contentType: '',
+        finalUrl: '',
+        fallback: decision.fallback || ''
+      });
+      if (fallback.status === 'image') remember(fallback);
+      else pendingUrls.push(decision.url);
+      return;
+    }
+    remember(scan.acceptVerifiedImage({
+      contentType: checked.contentType,
+      finalUrl: checked.finalUrl,
+      fallback: decision.fallback || ''
+    }));
+  }
+
   async function probeOne(url) {
     const pattern = scan.originMatchPattern(url);
     const allowed = await containsOrigin(pattern);
@@ -300,7 +366,7 @@ async function probeGalleryPages(urls) {
       }
       html = await readLimited(res, 800000);
     }
-    remember(scan.decideProbe({
+    await rememberProbe(scan.decideProbe({
       url: url,
       finalUrl: res.url || url,
       contentType: contentType,

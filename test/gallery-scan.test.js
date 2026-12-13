@@ -457,6 +457,160 @@ const wrapped = el('div', { 'data-full': 'https://cdn.example/wrapped/full.jpg' 
 const wrappedFound = Scan.resolveOpeners(Scan.collectOpeners(wrapped), 'https://gallery.example/one');
 same(wrappedFound.images, ['https://cdn.example/wrapped/full.jpg']);
 
+const piwigoPage = 'https://www.photofrat.com/piwigo/index.php?/categories/flat/start-4122';
+const piwigoPicture = 'https://www.photofrat.com/piwigo/picture.php?/1680/categories';
+const piwigoOriginal = 'https://www.photofrat.com/piwigo/upload/2021/11/23/20211123215424-d4c791f3.jpg';
+const piwigoMedium = 'https://www.photofrat.com/piwigo/_data/i/upload/2021/11/23/20211123215424-d4c791f3-me.jpg';
+const piwigoThumb = 'https://www.photofrat.com/piwigo/_data/i/upload/2021/11/23/20211123215424-d4c791f3-th.jpg';
+const piwigoDownload = 'https://www.photofrat.com/piwigo/action.php?id=1680&part=e&download';
+
+function piwigoItem(id, file) {
+  return el('li', { class: 'path-ext-jpg file-ext-jpg' }, [
+    el('a', { href: 'picture.php?/' + id + '/categories' }, [
+      el('img', {
+        src: '_data/i/upload/2021/11/23/' + file + '-th.jpg',
+        width: '95',
+        height: '144',
+        alt: '2K1A' + id
+      })
+    ]),
+    el('div', { class: 'overDesc' }, [])
+  ]);
+}
+
+const piwigoDoc = el('div', {}, [
+  el('ul', { class: 'thumbnails', id: 'thumbnails' }, [
+    piwigoItem('1680', '20211123215424-d4c791f3'),
+    piwigoItem('1679', '20211123215423-f501e751'),
+    piwigoItem('1678', '20211123215421-37f8bb1a'),
+    piwigoItem('1677', '20211123215420-b72e6b9d')
+  ])
+]);
+const piwigoFound = Scan.resolveOpeners(Scan.collectOpeners(piwigoDoc), piwigoPage);
+same(piwigoFound.images, []);
+same(piwigoFound.probes, [
+  'https://www.photofrat.com/piwigo/picture.php?/1680/categories',
+  'https://www.photofrat.com/piwigo/picture.php?/1679/categories',
+  'https://www.photofrat.com/piwigo/picture.php?/1678/categories',
+  'https://www.photofrat.com/piwigo/picture.php?/1677/categories'
+]);
+
+const piwigoThumbOnly = Scan.resolveOpener({
+  hasThumb: true,
+  targetUrls: [piwigoPicture],
+  lazyUrls: [piwigoThumb]
+}, piwigoPage);
+assert.strictEqual(piwigoThumbOnly.status, 'probe');
+assert.strictEqual(piwigoThumbOnly.url, piwigoPicture);
+
+function piwigoPictureHtml(opts) {
+  const options = opts || {};
+  const parts = [
+    '<html><head><meta name="generator" content="Piwigo (aka PWG), see piwigo.org"></head><body id="thePicturePage">',
+    '<div id="imageToolBar">'
+  ];
+  if (options.download !== false) {
+    parts.push('<a id="downloadSwitchLink" href="action.php?id=1680&amp;part=e&amp;download" rel="nofollow">下载</a>');
+  }
+  parts.push('<a href="javascript:changeImgSrc(\'_data/i/upload/2021/11/23/20211123215424-d4c791f3-sm.jpg\',\'small\',\'small\')">S</a>');
+  parts.push('<a href="javascript:changeImgSrc(\'i.php?/upload/2021/11/23/20211123215424-d4c791f3-xx.jpg\',\'xxlarge\',\'xxlarge\')">XXL</a>');
+  if (options.original !== false) {
+    const originalHref = options.original || './upload/2021/11/23/20211123215424-d4c791f3.jpg';
+    parts.push('<a href="javascript:phpWGOpenWindow(\'' + originalHref + '\',\'xxx\',\'scrollbars=yes\')" rel="nofollow">原始尺寸</a>');
+  }
+  parts.push('</div><div id="theImage">');
+  parts.push('<img src="_data/i/upload/2021/11/23/20211123215424-d4c791f3-me.jpg" width="395" height="594" alt="2K1A4466.JPG" id="theMainImage">');
+  parts.push('<img class="img-loader-derivatives" src="themes/default/images/ajax_loader.gif">');
+  parts.push('<a class="navThumb" href="picture.php?/1679/categories"><img src="_data/i/upload/2021/11/23/20211123215423-f501e751-sq.jpg" alt="2K1A4461"></a>');
+  parts.push('</div></body></html>');
+  return parts.join('');
+}
+
+const piwigoFull = piwigoPictureHtml();
+assert.strictEqual(Scan.extractSinglePhoto(piwigoFull, piwigoPicture), piwigoOriginal);
+const piwigoDecision = Scan.decideProbe({
+  url: piwigoPicture,
+  finalUrl: piwigoPicture,
+  contentType: 'text/html; charset=utf-8',
+  html: piwigoFull
+});
+assert.strictEqual(piwigoDecision.status, 'image');
+assert.strictEqual(piwigoDecision.url, piwigoOriginal);
+assert.ok(piwigoDecision.url.indexOf('-th.') === -1);
+assert.ok(piwigoDecision.url.indexOf('-me.') === -1);
+assert.ok(piwigoDecision.url.indexOf('-sq.') === -1);
+assert.ok(piwigoDecision.url.indexOf('action.php') === -1);
+assert.notStrictEqual(piwigoDecision.url, piwigoPicture);
+
+const piwigoNoOriginal = piwigoPictureHtml({ original: false });
+assert.strictEqual(Scan.extractSinglePhoto(piwigoNoOriginal, piwigoPicture), piwigoMedium);
+const piwigoDownloadDecision = Scan.decideProbe({
+  url: piwigoPicture,
+  finalUrl: piwigoPicture,
+  contentType: 'text/html',
+  html: piwigoNoOriginal
+});
+assert.strictEqual(piwigoDownloadDecision.status, 'verify');
+assert.strictEqual(piwigoDownloadDecision.url, piwigoDownload);
+assert.strictEqual(piwigoDownloadDecision.fallback, piwigoMedium);
+
+const piwigoIndirect = piwigoPictureHtml({
+  original: 'i.php?/upload/2021/11/23/20211123215424-d4c791f3.jpg',
+  download: false
+});
+const piwigoIndirectDecision = Scan.decideProbe({
+  url: piwigoPicture,
+  finalUrl: piwigoPicture,
+  contentType: 'text/html',
+  html: piwigoIndirect
+});
+assert.strictEqual(piwigoIndirectDecision.status, 'verify');
+assert.strictEqual(
+  piwigoIndirectDecision.url,
+  'https://www.photofrat.com/piwigo/i.php?/upload/2021/11/23/20211123215424-d4c791f3.jpg'
+);
+assert.strictEqual(piwigoIndirectDecision.fallback, piwigoMedium);
+
+const piwigoDisplayedOnly = piwigoPictureHtml({ original: false, download: false });
+const piwigoDisplayed = Scan.decideProbe({
+  url: piwigoPicture,
+  finalUrl: piwigoPicture,
+  contentType: 'text/html',
+  html: piwigoDisplayedOnly
+});
+assert.strictEqual(piwigoDisplayed.status, 'image');
+assert.strictEqual(piwigoDisplayed.url, piwigoMedium);
+
+const notPiwigo = '<html><body><a href="action.php?id=1&amp;part=e&amp;download">save</a><img src="https://cdn.example/a.jpeg"><img src="https://cdn.example/b.jpeg"><img src="https://cdn.example/c.jpeg"></body></html>';
+assert.strictEqual(Scan.extractSinglePhoto(notPiwigo, viewerPage), '');
+assert.strictEqual(Scan.decideProbe({
+  url: viewerPage,
+  finalUrl: viewerPage,
+  contentType: 'text/html',
+  html: notPiwigo
+}).status, 'skip');
+
+assert.strictEqual(Scan.acceptVerifiedImage({
+  contentType: 'image/jpeg',
+  finalUrl: piwigoDownload,
+  fallback: piwigoMedium
+}).url, piwigoDownload);
+assert.strictEqual(Scan.acceptVerifiedImage({
+  contentType: 'text/html; charset=utf-8',
+  finalUrl: piwigoPicture,
+  fallback: piwigoMedium
+}).url, piwigoMedium);
+assert.strictEqual(Scan.acceptVerifiedImage({
+  contentType: 'image/jpeg',
+  finalUrl: piwigoOriginal,
+  fallback: piwigoMedium
+}).url, piwigoOriginal);
+assert.strictEqual(Scan.acceptVerifiedImage({
+  contentType: 'application/pdf',
+  finalUrl: 'https://cdn.example/file.pdf',
+  fallback: ''
+}).status, 'skip');
+
 assert.ok(Scan.summaryNotice(1, 2, 3).indexOf('只有縮圖') !== -1);
 assert.ok(Scan.summaryNotice(1, 2, 3).indexOf('需要授權') !== -1);
 
@@ -466,11 +620,13 @@ assert.ok(contentJs.includes('正在確認網頁連結'));
 assert.ok(contentJs.includes('正在讀取圖片尺寸'));
 assert.ok(backgroundJs.includes('interpretHead'));
 assert.ok(backgroundJs.includes("'HEAD'"));
+assert.ok(backgroundJs.includes('acceptVerifiedImage'));
+assert.ok(backgroundJs.includes("decision.status !== 'verify'"));
 
 const chromeManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const firefoxManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.firefox.json'), 'utf8'));
-assert.strictEqual(chromeManifest.version, '1.16');
-assert.strictEqual(firefoxManifest.version, '1.16');
+assert.strictEqual(chromeManifest.version, '1.17');
+assert.strictEqual(firefoxManifest.version, '1.17');
 assert.deepStrictEqual(chromeManifest.optional_host_permissions, ['https://*/*', 'http://*/*']);
 assert.deepStrictEqual(firefoxManifest.optional_host_permissions, chromeManifest.optional_host_permissions);
 assert.deepStrictEqual(firefoxManifest.background.scripts, ['gallery-scan.js', 'background.js']);
@@ -493,7 +649,8 @@ assert.ok(stage.includes('gallery-scan.js'));
 assert.ok(stage.includes('gallery-content.js'));
 assert.ok(stage.includes('permission.html'));
 const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
-assert.ok(readme.includes('v1.16'));
+assert.ok(readme.includes('v1.17'));
+assert.ok(!readme.includes('v1.16'));
 assert.ok(!readme.includes('v1.15'));
 assert.ok(!readme.includes('v1.14'));
 assert.ok(!readme.includes('v1.13'));
