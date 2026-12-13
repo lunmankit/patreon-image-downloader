@@ -479,6 +479,9 @@ function piwigoItem(id, file) {
 }
 
 const piwigoDoc = el('div', {}, [
+  el('div', { class: 'loader' }, [
+    el('img', { src: 'themes/default/images/ajax_loader.gif' })
+  ]),
   el('ul', { class: 'thumbnails', id: 'thumbnails' }, [
     piwigoItem('1680', '20211123215424-d4c791f3'),
     piwigoItem('1679', '20211123215423-f501e751'),
@@ -487,13 +490,33 @@ const piwigoDoc = el('div', {}, [
   ])
 ]);
 const piwigoFound = Scan.resolveOpeners(Scan.collectOpeners(piwigoDoc), piwigoPage);
-same(piwigoFound.images, []);
-same(piwigoFound.probes, [
-  'https://www.photofrat.com/piwigo/picture.php?/1680/categories',
-  'https://www.photofrat.com/piwigo/picture.php?/1679/categories',
-  'https://www.photofrat.com/piwigo/picture.php?/1678/categories',
-  'https://www.photofrat.com/piwigo/picture.php?/1677/categories'
+// Popup list is resolved.images. Probes are optional and were the only
+// photo path before; with them failing, the lone ajax_loader.gif was the list.
+same(piwigoFound.images, [
+  'https://www.photofrat.com/piwigo/upload/2021/11/23/20211123215424-d4c791f3.jpg',
+  'https://www.photofrat.com/piwigo/upload/2021/11/23/20211123215423-f501e751.jpg',
+  'https://www.photofrat.com/piwigo/upload/2021/11/23/20211123215421-37f8bb1a.jpg',
+  'https://www.photofrat.com/piwigo/upload/2021/11/23/20211123215420-b72e6b9d.jpg'
 ]);
+same(piwigoFound.probes, []);
+piwigoFound.images.forEach((url) => {
+  assert.ok(url.indexOf('ajax_loader') === -1);
+  assert.ok(url.indexOf('-th.') === -1);
+  assert.strictEqual(Scan.classifyUrl(url), 'image');
+});
+const piwigoRecords = piwigoFound.images.map((url, index) => Scan.imageRecord(url, index, {}));
+Scan.uniqueFilenames(piwigoRecords);
+piwigoRecords.forEach((record) => {
+  assert.ok(record.filename.indexOf('ajax_loader') === -1);
+  assert.ok(/\.jpg$/.test(record.filename));
+});
+
+const onlyLoader = el('div', { class: 'loader' }, [
+  el('img', { src: 'themes/default/images/ajax_loader.gif' })
+]);
+const loaderFound = Scan.resolveOpeners(Scan.collectOpeners(onlyLoader), piwigoPage);
+same(loaderFound.images, []);
+same(loaderFound.probes, []);
 
 const piwigoThumbOnly = Scan.resolveOpener({
   hasThumb: true,
@@ -625,8 +648,8 @@ assert.ok(backgroundJs.includes("decision.status !== 'verify'"));
 
 const chromeManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const firefoxManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.firefox.json'), 'utf8'));
-assert.strictEqual(chromeManifest.version, '1.17');
-assert.strictEqual(firefoxManifest.version, '1.17');
+assert.strictEqual(chromeManifest.version, '1.18');
+assert.strictEqual(firefoxManifest.version, '1.18');
 assert.deepStrictEqual(chromeManifest.optional_host_permissions, ['https://*/*', 'http://*/*']);
 assert.deepStrictEqual(firefoxManifest.optional_host_permissions, chromeManifest.optional_host_permissions);
 assert.deepStrictEqual(firefoxManifest.background.scripts, ['gallery-scan.js', 'background.js']);
@@ -649,7 +672,8 @@ assert.ok(stage.includes('gallery-scan.js'));
 assert.ok(stage.includes('gallery-content.js'));
 assert.ok(stage.includes('permission.html'));
 const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
-assert.ok(readme.includes('v1.17'));
+assert.ok(readme.includes('v1.18'));
+assert.ok(!readme.includes('v1.17'));
 assert.ok(!readme.includes('v1.16'));
 assert.ok(!readme.includes('v1.15'));
 assert.ok(!readme.includes('v1.14'));

@@ -458,7 +458,7 @@ assert.ok(!popupJs.includes('failedCount'));
 
 const chromeManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const firefoxManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.firefox.json'), 'utf8'));
-assert.strictEqual(chromeManifest.version, '1.17');
-assert.strictEqual(firefoxManifest.version, '1.17');
+assert.strictEqual(chromeManifest.version, '1.18');
+assert.strictEqual(firefoxManifest.version, '1.18');
 
 console.log('download history tests passed');
