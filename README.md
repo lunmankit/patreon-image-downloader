@@ -1,8 +1,8 @@
 # Patreon & Fantia Image Batch Downloader
 
-Manifest V3 extension (v1.19) for Chrome and desktop Firefox. It batch-extracts and downloads high-resolution images from Patreon posts, from Fantia posts the current browser session can already see, and from other gallery pages whose thumbnails point at an original photo.
+Manifest V3 extension (v1.20) for Chrome and desktop Firefox. It batch-extracts and downloads high-resolution images from Patreon posts, from Fantia posts the current browser session can already see, and from other gallery pages whose thumbnails point at an original photo.
 
-A download is finished only after the browser reports that the file was saved. Transient network and server errors are retried. On Patreon, a failure that looks like an expired or rejected media link is refreshed from that post's own media and tried again. While files are still saving, the popup shows a progress bar, how many files are finished, and the name of each file in flight. When the browser reports a known file size, that row also shows bytes received. When every file succeeds, the popup only says so. When some still fail, it lists each filename, a Traditional Chinese reason, and the browser error code. The message does not include the media URL.
+A download is finished only after the browser reports that the file was saved. Transient network and server errors are retried. On Patreon, a failure that looks like an expired or rejected media link is refreshed from that post's own media and tried again. While files are still saving, the popup shows a progress bar, how many files are finished, and the name of each file in flight. When the browser reports a known file size, that row also shows bytes received. **中止下載** is shown with that progress. It stops the batch from starting further files and cancels downloads that are still in progress. Files the browser has already saved stay on disk, including files saved with overwrite. The popup then says the batch was aborted and how many files finished and how many were not downloaded, for example `已中止下載。已完成 3 個檔案，未下載 5 個。` A retry that has not finished is stopped too. The duplicate warning, skip, overwrite, download-again, and cancel choices are unchanged; abort applies only after a batch has started. You can scan and download again afterward. When every file succeeds, the popup only says so. When some still fail, it lists each filename, a Traditional Chinese reason, and the browser error code. The message does not include the media URL. Cancelling one file from the browser's own download UI is still a normal failure for that file. **中止下載** is the batch abort.
 
 Before any file is saved again, the popup checks whether that image was already downloaded. If it was, the Traditional Chinese popup lists how many files and which ones, and waits. Skip downloads only the files that are not already saved. Download again saves the whole batch with `conflictAction: uniquify`, so the browser keeps the existing file and writes another copy. Overwrite replaces only the listed files, at the path shown in the warning, and still saves any new files with `uniquify`. Cancel starts nothing. Patreon, Fantia, and other gallery batches share this check. Files that were not listed are never overwritten.
 
@@ -15,6 +15,14 @@ The check reads completed downloads from `chrome.downloads.search` (the same API
 A file that was downloaded and later moved or deleted still produces the warning; the line says the file may no longer be in place. Signed query parameters and share tokens are not stored in the ledger and are not shown in the warning. The recent broad search is capped at 1000 completed downloads per query; a targeted filename search still finds an older file whose saved name matches.
 
 On a supported page, open the popup and scan. The extension collects images (preferring original / download URLs), shows a preview, and can filter by minimum width or height. Optional auto-load scrolls Patreon feeds, and on Fantia it follows listing pagination, before the scan. A single Patreon post page queues only that post's images, even when auto-load is checked. On a creator feed, each image stays with the post it came from. Patreon downloads are saved under `Patreon_Downloads/`. Fantia downloads are saved under `Fantia_Downloads/`.
+
+## Keyboard shortcut
+
+The command **掃瞄目前頁面的圖片** is registered with the browser `commands` API, so you can view and change the keys yourself. Chrome lists it at `chrome://extensions/shortcuts`. Firefox lists it in the Add-ons Manager (`about:addons`), under the gear menu, **Manage Extension Shortcuts**. The suggested default is Ctrl+Shift+Y, and Command+Shift+Y on macOS. If that combination is already used, the browser leaves the shortcut unset until you choose one. Later extension updates do not overwrite a shortcut you changed. The extension does not call `commands.update`.
+
+The shortcut starts the same scan as **掃瞄頁面圖片** on the active tab: a Patreon post or feed, a Fantia page, or another gallery. A Piwigo album still loads nearby pages of that same album, at most 20. The saved auto-load preference still applies. The first generic gallery scan on a site still opens the permission window; after you allow it, the scan runs and the popup shows the preview the next time you open it.
+
+The shortcut also calls `action.openPopup()`. Chrome 127 and later, and Firefox 140, open the toolbar popup from that call, and the popup shows the scan status and then the preview. If the popup is already open, the browser usually rejects a second open, and the open popup updates in place. Chrome 121–126 do not open the popup from a command. In that case the scan still runs. Open the popup yourself and the result for that tab is there, including a scan that is still running. Results are kept for 10 minutes for that tab and page. The popup does not start a second scan when it opens.
 
 ## Per-post folders
 
@@ -54,7 +62,7 @@ The same folder and minimum-size controls apply. Files go under `Gallery_Downloa
 
 One checked example is `https://www.smlsy.com/video_detail.php?id=405258`. Each preview is a `div.preview-picture` whose `onclick` is `window.open` of a `.jpeg`. The `<img>` `src` is a `/mip/` thumbnail and `data-org` repeats the original file. Those originals are downloaded. Links on the same page that open another web page, an app, or a non-image file are not.
 
-Chrome and Firefox need separate manifests. Chrome Manifest V3 loads `background.service_worker`. `background.scripts` is a Manifest V2 key, and Chrome reports `'background.scripts' requires manifest version of 2 or lower.` when that key is rejected. Firefox desktop release builds start an event page from `background.scripts` (`gallery-scan.js`, then `background.js`) and do not support `background.service_worker` ([Firefox bug 1573659](https://bugzilla.mozilla.org/show_bug.cgi?id=1573659)).
+Chrome and Firefox need separate manifests. Chrome Manifest V3 loads `background.service_worker`. `background.scripts` is a Manifest V2 key, and Chrome reports `'background.scripts' requires manifest version of 2 or lower.` when that key is rejected. Firefox desktop release builds start an event page from `background.scripts` (`gallery-scan.js`, `scan-command.js`, then `background.js`) and do not support `background.service_worker` ([Firefox bug 1573659](https://bugzilla.mozilla.org/show_bug.cgi?id=1573659)).
 
 `manifest.json` is what Chrome loads. `manifest.firefox.json` is the same manifest with `background.scripts` instead of `background.service_worker`. Firefox's temporary add-on loader reads a file named `manifest.json`, so stage `dist/firefox` before loading there. Both browsers run the same `background.js`. Scripts call `chrome.*`, which Firefox implements for these APIs. Current Chrome leaves `browser_specific_settings` unused.
 
@@ -107,7 +115,7 @@ From the repo root, stage a folder whose manifest is named `manifest.json` and u
 python3 scripts/stage-firefox.py
 ```
 
-The script checks that `manifest.json` and `manifest.firefox.json` match except for `background`, then writes `dist/firefox/` (`dist/` is gitignored), including `fantia.js`, `download-path.js`, `gallery-scan.js`, and `gallery-content.js`. Firefox's event page loads `gallery-scan.js` before `background.js`. Chrome's service worker imports that same file.
+The script checks that `manifest.json` and `manifest.firefox.json` match except for `background`, then writes `dist/firefox/` (`dist/` is gitignored), including `fantia.js`, `download-path.js`, `gallery-scan.js`, `scan-command.js`, and `gallery-content.js`. Firefox's event page loads `gallery-scan.js` and `scan-command.js` before `background.js`. Chrome's service worker imports those same files.
 
 1. Open `about:debugging`.
 2. In the left sidebar, click **This Firefox**.
@@ -125,7 +133,7 @@ Packaging and signing for addons.mozilla.org is out of scope. `manifest.firefox.
 | `activeTab` | Read the tab you invoke the extension on. |
 | `scripting` | Inject `content.js` (and `fantia.js` on Fantia) into that tab to scan the page. |
 | `downloads` | Save the selected images. |
-| `storage` | Remember auto-load, the folder naming mode, and the last custom folder name. |
+| `storage` | Remember auto-load, the folder naming mode, the last custom folder name, and the latest shortcut scan so the popup can show it. |
 | `tabs` | Read the active tab URL so the toolbar icon can switch between idle and supported. |
 | `https://patreon.com/*`, `https://*.patreon.com/*` | Run on Patreon and request post media from the page. |
 | `https://fantia.jp/*`, `https://*.fantia.jp/*` | Run on Fantia, including `www`, and download images from `c.fantia.jp` and `cc.fantia.jp`. |

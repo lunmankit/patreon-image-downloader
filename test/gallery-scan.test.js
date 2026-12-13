@@ -770,11 +770,11 @@ assert.ok(backgroundJs.includes("decision.status !== 'verify'"));
 
 const chromeManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const firefoxManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.firefox.json'), 'utf8'));
-assert.strictEqual(chromeManifest.version, '1.19');
-assert.strictEqual(firefoxManifest.version, '1.19');
+assert.strictEqual(chromeManifest.version, '1.20');
+assert.strictEqual(firefoxManifest.version, '1.20');
 assert.deepStrictEqual(chromeManifest.optional_host_permissions, ['https://*/*', 'http://*/*']);
 assert.deepStrictEqual(firefoxManifest.optional_host_permissions, chromeManifest.optional_host_permissions);
-assert.deepStrictEqual(firefoxManifest.background.scripts, ['gallery-scan.js', 'background.js']);
+assert.deepStrictEqual(firefoxManifest.background.scripts, ['gallery-scan.js', 'scan-command.js', 'background.js']);
 assert.ok(!chromeManifest.host_permissions.includes('<all_urls>'));
 assert.ok(!chromeManifest.host_permissions.includes('https://*/*'));
 
@@ -796,7 +796,8 @@ assert.ok(stage.includes('gallery-scan.js'));
 assert.ok(stage.includes('gallery-content.js'));
 assert.ok(stage.includes('permission.html'));
 const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
-assert.ok(readme.includes('v1.19'));
+assert.ok(readme.includes('v1.20'));
+assert.ok(!readme.includes('v1.19'));
 assert.ok(!readme.includes('v1.18'));
 assert.ok(readme.includes('20 pages') || readme.includes('20 頁') || readme.includes('**20 pages**'));
 assert.ok(!readme.includes('v1.17'));

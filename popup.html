@@ -188,6 +188,10 @@
       color: #555;
       line-height: 1.35;
     }
+    #abort-download-btn {
+      margin-top: 8px;
+      margin-bottom: 0;
+    }
     .progress-caption {
       color: #777;
       margin-bottom: 1px;
@@ -255,6 +259,7 @@
   <p class="hint">其他圖庫會找出縮圖對應的原圖，包含燈箱連結、data-original／srcset 最大尺寸，以及在新分頁開啟的圖片。第一次掃瞄該網站會詢問權限。網頁、廣告與非圖片檔不會下載。</p>
 
   <button id="scan-btn">掃瞄頁面圖片</button>
+  <p class="hint">掃瞄快捷鍵可在瀏覽器的擴充功能快捷鍵設定中更改。按下後會自動掃瞄目前頁面，並在瀏覽器允許時打開這個面板。</p>
 
   <div class="filter-box">
     <label for="size-filter">
@@ -299,6 +304,7 @@
       <div id="progress-fill"></div>
     </div>
     <div id="progress-files"></div>
+    <button id="abort-download-btn" type="button" class="secondary">中止下載</button>
   </div>
   <button id="probe-btn" type="button" class="secondary" style="display:none;">授權並確認其餘網頁</button>
   <button id="download-btn" style="display:none;">下載符合條件圖片 (<span id="count">0</span>)</button>
@@ -309,6 +315,7 @@
   <script src="download-batch.js"></script>
   <script src="download-history.js"></script>
   <script src="gallery-scan.js"></script>
+  <script src="scan-command.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

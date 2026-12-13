@@ -26,6 +26,7 @@ FILES = (
     "feed-autoload.js",
     "gallery-content.js",
     "gallery-scan.js",
+    "scan-command.js",
     "patreon-media.js",
     "permission.html",
     "permission.js",
@@ -34,7 +35,7 @@ FILES = (
 )
 
 CHROME_BACKGROUND = {"service_worker": "background.js"}
-FIREFOX_BACKGROUND = {"scripts": ["gallery-scan.js", "background.js"]}
+FIREFOX_BACKGROUND = {"scripts": ["gallery-scan.js", "scan-command.js", "background.js"]}
 
 
 def load(path):

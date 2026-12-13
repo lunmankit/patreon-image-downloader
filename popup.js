@@ -3,6 +3,9 @@ let filteredImages = [];
 let timeoutTimer = null;
 let downloadFolder = 'Patreon_Downloads';
 let downloadBusy = false;
+let activeAbort = null;
+let downloadAborting = false;
+let acceptProgress = false;
 let suggestedCustomName = '';
 let folderPrefsReady = false;
 let scanNotice = '';
@@ -67,6 +70,7 @@ const duplicateSkipBtn = document.getElementById('duplicate-skip-btn');
 const duplicateOverwriteBtn = document.getElementById('duplicate-overwrite-btn');
 const duplicateForceBtn = document.getElementById('duplicate-force-btn');
 const duplicateCancelBtn = document.getElementById('duplicate-cancel-btn');
+const abortBtn = document.getElementById('abort-download-btn');
 let pendingBatch = null;
 let historyCheck = 0;
 let checkingHistory = false;
@@ -141,12 +145,18 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     tabId: tab.id
   });
   if (kind === 'generic') restoreGenericScan(tab.url);
+  restoreShortcutScan(tab);
 });
 
 if (chrome.storage && chrome.storage.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'session' || !changes.galleryScan || !changes.galleryScan.newValue) return;
-    applyGalleryResult(changes.galleryScan.newValue);
+    if (area !== 'session' || !changes) return;
+    if (changes.galleryScan && changes.galleryScan.newValue) {
+      applyGalleryResult(changes.galleryScan.newValue);
+    }
+    if (changes.shortcutScan && changes.shortcutScan.newValue) {
+      showShortcutScan(changes.shortcutScan.newValue, { id: currentTabId, url: currentPageUrl });
+    }
   });
 }
 
@@ -241,6 +251,95 @@ function updateFolderUi() {
   if (!downloadBusy) downloadBtn.disabled = blockDownload;
 }
 
+function applyScanComplete(msg) {
+  if (checkingHistory || pendingBatch) {
+    historyCheck += 1;
+    pendingBatch = null;
+    checkingHistory = false;
+    downloadBusy = false;
+    if (duplicateWarningEl) duplicateWarningEl.hidden = true;
+  }
+  if (timeoutTimer) clearTimeout(timeoutTimer);
+  scanBtn.disabled = false;
+
+  if (Array.isArray(msg.result)) {
+    allExtractedImages = msg.result;
+
+    if (allExtractedImages.length === 0) {
+      scanNotice = msg.notice || '';
+      pendingPageUrls = Array.isArray(msg.pendingUrls) ? msg.pendingUrls.slice() : [];
+      updateProbeButton();
+      if (msg.lockedCount) {
+        statusEl.innerText = `未找到可下載的圖片。已略過 ${msg.lockedCount} 個尚未解鎖的付費區塊。請先登入 Fantia，且目前的方案必須看得到這些內容。`;
+      } else if (msg.notice) {
+        statusEl.innerText = msg.notice;
+      } else if (pageKind(currentPageUrl) === 'generic') {
+        statusEl.innerText = '未找到可下載的原圖。';
+      } else {
+        statusEl.innerText = "未找到貼文圖片。";
+      }
+      filteredImages = [];
+      previewContainer.style.display = 'none';
+      downloadBtn.style.display = 'none';
+      updateFolderUi();
+      return;
+    }
+
+    scanNotice = msg.notice || '';
+    pendingPageUrls = Array.isArray(msg.pendingUrls) ? msg.pendingUrls.slice() : [];
+    updateProbeButton();
+    applyFilterAndRender();
+    if (msg.lockedCount) {
+      statusEl.innerText += `（已略過 ${msg.lockedCount} 個未解鎖的付費區塊）`;
+    }
+  } else {
+    statusEl.innerText = "掃瞄失敗：解析圖片資料格式錯誤。";
+  }
+}
+
+function showShortcutScan(saved, tab) {
+  const scan = globalThis.ScanCommand;
+  if (!scan || typeof scan.popupView !== 'function') return;
+  const view = scan.popupView(saved, tab || { id: currentTabId, url: currentPageUrl });
+  if (view === 'ignore') return;
+  if (view === 'scanning') {
+    statusEl.innerText = (saved && saved.text) || '正在初始化掃瞄...';
+    if (scanBtn) scanBtn.disabled = true;
+    resetTimeoutTimer();
+    return;
+  }
+  if (view === 'needs-permission') {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    if (scanBtn) scanBtn.disabled = false;
+    if (!allExtractedImages.length && saved && saved.text) statusEl.innerText = saved.text;
+    return;
+  }
+  if (view === 'error') {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    if (scanBtn) scanBtn.disabled = false;
+    statusEl.innerText = (saved && saved.text) || '掃瞄失敗：未知錯誤';
+    return;
+  }
+  if (view === 'complete') {
+    applyScanComplete({
+      result: Array.isArray(saved.result) ? saved.result : [],
+      notice: saved.notice || '',
+      pendingUrls: Array.isArray(saved.pendingUrls) ? saved.pendingUrls : [],
+      lockedCount: saved.lockedCount || 0
+    });
+  }
+}
+
+function restoreShortcutScan(tab) {
+  if (!chrome.storage || !chrome.storage.session || typeof chrome.storage.session.get !== 'function') return;
+  try {
+    chrome.storage.session.get(['shortcutScan'], (data) => {
+      void chrome.runtime.lastError;
+      showShortcutScan(data && data.shortcutScan, tab);
+    });
+  } catch (e) {}
+}
+
 // Listen for status progress updates and completion messages from content.js
 chrome.runtime.onMessage.addListener((msg) => {
   if (!msg) return;
@@ -249,49 +348,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     statusEl.innerText = msg.text;
     resetTimeoutTimer();
   } else if (msg.type === 'SCAN_COMPLETE') {
-    if (checkingHistory || pendingBatch) {
-      historyCheck += 1;
-      pendingBatch = null;
-      checkingHistory = false;
-      downloadBusy = false;
-      if (duplicateWarningEl) duplicateWarningEl.hidden = true;
-    }
-    if (timeoutTimer) clearTimeout(timeoutTimer);
-    scanBtn.disabled = false;
-
-    if (Array.isArray(msg.result)) {
-      allExtractedImages = msg.result;
-
-      if (allExtractedImages.length === 0) {
-        scanNotice = msg.notice || '';
-        pendingPageUrls = Array.isArray(msg.pendingUrls) ? msg.pendingUrls.slice() : [];
-        updateProbeButton();
-        if (msg.lockedCount) {
-          statusEl.innerText = `未找到可下載的圖片。已略過 ${msg.lockedCount} 個尚未解鎖的付費區塊。請先登入 Fantia，且目前的方案必須看得到這些內容。`;
-        } else if (msg.notice) {
-          statusEl.innerText = msg.notice;
-        } else if (pageKind(currentPageUrl) === 'generic') {
-          statusEl.innerText = '未找到可下載的原圖。';
-        } else {
-          statusEl.innerText = "未找到貼文圖片。";
-        }
-        filteredImages = [];
-        previewContainer.style.display = 'none';
-        downloadBtn.style.display = 'none';
-        updateFolderUi();
-        return;
-      }
-
-      scanNotice = msg.notice || '';
-      pendingPageUrls = Array.isArray(msg.pendingUrls) ? msg.pendingUrls.slice() : [];
-      updateProbeButton();
-      applyFilterAndRender();
-      if (msg.lockedCount) {
-        statusEl.innerText += `（已略過 ${msg.lockedCount} 個未解鎖的付費區塊）`;
-      }
-    } else {
-      statusEl.innerText = "掃瞄失敗：解析圖片資料格式錯誤。";
-    }
+    applyScanComplete(msg);
   }
 });
 
@@ -583,6 +640,26 @@ function waitForChromeDownload(id, onUpdate) {
   });
 }
 
+function cancelChromeDownload(id) {
+  return new Promise((resolve) => {
+    if (id == null || !chrome.downloads || typeof chrome.downloads.cancel !== 'function') {
+      resolve();
+      return;
+    }
+    try {
+      const returned = chrome.downloads.cancel(id, () => {
+        void chrome.runtime.lastError;
+        resolve();
+      });
+      if (returned && typeof returned.then === 'function') {
+        returned.then(() => resolve(), () => resolve());
+      }
+    } catch (e) {
+      resolve();
+    }
+  });
+}
+
 function discardChromeDownload(id) {
   return new Promise((resolve) => {
     if (id == null || !chrome.downloads) {
@@ -652,6 +729,11 @@ function renderDownloadProgress(progress) {
     progressTrackEl.setAttribute('aria-valuenow', String(percent));
     progressTrackEl.setAttribute('aria-valuetext', label);
   }
+  if (abortBtn) abortBtn.disabled = !!downloadAborting;
+  if (downloadAborting && progressLabelEl) {
+    progressLabelEl.textContent = '正在中止下載…';
+    if (progressTrackEl) progressTrackEl.setAttribute('aria-valuetext', '正在中止下載…');
+  }
   if (progressFilesEl) {
     progressFilesEl.textContent = '';
     if (files.length) {
@@ -681,6 +763,7 @@ function renderDownloadProgress(progress) {
 }
 
 function clearDownloadProgress() {
+  downloadAborting = false;
   if (progressEl) progressEl.hidden = true;
   if (progressFillEl) progressFillEl.style.width = '0%';
   if (progressTrackEl) {
@@ -875,7 +958,11 @@ function runBatch(items, skippedCount) {
   hideDuplicateWarning();
   if (scanBtn) scanBtn.disabled = false;
   downloadBusy = true;
+  acceptProgress = true;
+  downloadAborting = false;
+  activeAbort = typeof batch.createAbortHandle === 'function' ? batch.createAbortHandle() : null;
   downloadBtn.disabled = true;
+  if (abortBtn) abortBtn.disabled = false;
   renderDownloadProgress(batch.describeProgress({
     settled: 0,
     total: items.length,
@@ -885,34 +972,54 @@ function runBatch(items, skippedCount) {
   }));
   batch.runDownloadBatch(items, {
     concurrency: batch.DEFAULT_CONCURRENCY,
+    signal: activeAbort,
     download: startChromeDownload,
     wait: waitForChromeDownload,
+    cancel: cancelChromeDownload,
     discard: discardChromeDownload,
     refreshUrl: refreshPatreonItem,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     onProgress: (progress) => {
+      if (!acceptProgress) return;
       renderDownloadProgress(progress);
     }
   }).then((result) => {
+    acceptProgress = false;
+    const aborted = !!(result && result.aborted);
     const remember = rememberDownloads(items, result && result.saved);
+    activeAbort = null;
     clearDownloadProgress();
     statusEl.innerText = result && result.text ? result.text : '所有圖片已成功下載！';
     if (skippedCount && globalThis.DownloadHistory && typeof DownloadHistory.withSkipNote === 'function') {
       statusEl.innerText = DownloadHistory.withSkipNote(statusEl.innerText, skippedCount);
     }
-    try {
-      chrome.runtime.sendMessage({ type: 'DOWNLOAD_COMPLETE' });
-    } catch (e) {}
+    if (!aborted) {
+      try {
+        chrome.runtime.sendMessage({ type: 'DOWNLOAD_COMPLETE' });
+      } catch (e) {}
+    }
     withTimeout(Promise.resolve(remember), 3000).finally(() => {
       downloadBusy = false;
       updateFolderUi();
     });
   }).catch((err) => {
+    acceptProgress = false;
+    activeAbort = null;
     downloadBusy = false;
     clearDownloadProgress();
     const message = err && err.message ? err.message : '未知錯誤';
     statusEl.innerText = '下載失敗：' + message;
     updateFolderUi();
+  });
+}
+
+if (abortBtn) {
+  abortBtn.addEventListener('click', () => {
+    if (!activeAbort || activeAbort.aborted) return;
+    downloadAborting = true;
+    abortBtn.disabled = true;
+    if (progressLabelEl) progressLabelEl.textContent = '正在中止下載…';
+    activeAbort.abort();
   });
 }
 

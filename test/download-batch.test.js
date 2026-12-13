@@ -541,6 +541,212 @@ async function testLiveProgressNamesBytesAndRetries() {
   assert.ok(seen.some((progress) => progress.text === '下載進度：2 / 2'));
 }
 
+function plainItem(name, extra) {
+  return item(Object.assign({
+    url: 'https://cdn.example/' + name,
+    filename: name,
+    path: 'Patreon_Downloads/' + name,
+    canRefresh: false,
+    mediaId: '',
+    postId: ''
+  }, extra || {}));
+}
+
+let abortNotices = 0;
+const once = Batch.createAbortHandle();
+once.onAbort(() => { abortNotices += 1; });
+assert.strictEqual(once.aborted, false);
+once.abort();
+once.abort();
+assert.strictEqual(abortNotices, 1);
+assert.strictEqual(once.aborted, true);
+assert.strictEqual(Batch.abortText(3, 5), '已中止下載。已完成 3 個檔案，未下載 5 個。');
+
+async function testAbortBeforeStartDownloadsNothing() {
+  const handle = Batch.createAbortHandle();
+  handle.abort();
+  let calls = 0;
+  const result = await run([plainItem('a.jpg'), plainItem('b.jpg')], {
+    signal: handle,
+    download: async () => {
+      calls += 1;
+      return { ok: true, id: calls };
+    }
+  });
+  assert.strictEqual(calls, 0);
+  assert.strictEqual(result.aborted, true);
+  assert.strictEqual(result.finished, 0);
+  assert.strictEqual(result.notDownloaded, 2);
+  assert.strictEqual(result.text, Batch.abortText(0, 2));
+  assert.ok(result.text.indexOf('http') === -1);
+}
+
+async function testAbortStopsFurtherFilesAndCancelsInflight() {
+  const handle = Batch.createAbortHandle();
+  let calls = 0;
+  const cancelled = [];
+  const discarded = [];
+  const gates = new Map();
+  const result = await run([plainItem('a.jpg'), plainItem('b.jpg'), plainItem('c.jpg')], {
+    concurrency: 1,
+    signal: handle,
+    download: async () => {
+      calls += 1;
+      return { ok: true, id: calls };
+    },
+    wait: (id) => new Promise((resolve) => {
+      gates.set(id, resolve);
+      if (id === 1) handle.abort();
+    }),
+    cancel: async (id) => {
+      cancelled.push(id);
+      const release = gates.get(id);
+      if (release) release({ ok: false, error: 'USER_CANCELED' });
+    },
+    discard: async (id) => { discarded.push(id); }
+  });
+  assert.strictEqual(calls, 1);
+  assert.ok(cancelled.indexOf(1) !== -1);
+  assert.deepStrictEqual(discarded, []);
+  assert.strictEqual(result.aborted, true);
+  assert.strictEqual(result.finished, 0);
+  assert.strictEqual(result.notDownloaded, 3);
+  assert.strictEqual(result.saved.length, 0);
+  assert.strictEqual(result.failed.length, 0);
+  assert.strictEqual(result.text, '已中止下載。已完成 0 個檔案，未下載 3 個。');
+  assert.ok(result.text.indexOf('http') === -1);
+  assert.ok(result.text.indexOf('下載結束') === -1);
+  const again = await run([plainItem('z.jpg')], {
+    download: async () => ({ ok: true, id: 1 })
+  });
+  assert.strictEqual(again.ok, true);
+  assert.strictEqual(again.text, '所有圖片已成功下載！');
+}
+
+async function testAbortKeepsFinishedOverwriteAndSkipsTheRest() {
+  const handle = Batch.createAbortHandle();
+  let calls = 0;
+  const cancelled = [];
+  const seen = [];
+  const gates = new Map();
+  const result = await run([
+    plainItem('card.png', {
+      conflictAction: 'overwrite',
+      path: 'Patreon_Downloads/20261118_Sparkle/card.png'
+    }),
+    plainItem('b.jpg'),
+    plainItem('c.jpg'),
+    plainItem('d.jpg')
+  ], {
+    concurrency: 1,
+    signal: handle,
+    download: async (request) => {
+      calls += 1;
+      seen.push({ filename: request.filename, conflictAction: request.conflictAction });
+      return { ok: true, id: calls };
+    },
+    wait: (id) => new Promise((resolve) => {
+      if (id === 1) {
+        resolve({ ok: true, mime: 'image/png' });
+        return;
+      }
+      gates.set(id, resolve);
+      handle.abort();
+    }),
+    cancel: async (id) => {
+      cancelled.push(id);
+      const release = gates.get(id);
+      if (release) release({ ok: false, error: 'USER_CANCELED' });
+    }
+  });
+  assert.strictEqual(calls, 2);
+  assert.ok(cancelled.indexOf(2) !== -1);
+  assert.strictEqual(seen[0].conflictAction, 'overwrite');
+  assert.strictEqual(seen[0].filename, 'Patreon_Downloads/20261118_Sparkle/card.png');
+  assert.strictEqual(result.finished, 1);
+  assert.strictEqual(result.notDownloaded, 3);
+  assert.strictEqual(result.saved.length, 1);
+  assert.strictEqual(result.saved[0].path, 'Patreon_Downloads/20261118_Sparkle/card.png');
+  assert.strictEqual(result.text, Batch.abortText(1, 3));
+  assert.ok(result.text.indexOf('http') === -1);
+}
+
+async function testAbortCancelsEveryInflightDownload() {
+  const handle = Batch.createAbortHandle();
+  let calls = 0;
+  const cancelled = [];
+  const gates = new Map();
+  const result = await run([plainItem('a.jpg'), plainItem('b.jpg'), plainItem('c.jpg')], {
+    concurrency: 2,
+    signal: handle,
+    download: async () => {
+      calls += 1;
+      return { ok: true, id: calls };
+    },
+    wait: (id) => new Promise((resolve) => {
+      gates.set(id, resolve);
+      if (gates.size === 2) handle.abort();
+    }),
+    cancel: async (id) => {
+      cancelled.push(id);
+      const release = gates.get(id);
+      if (release) release({ ok: false, error: 'USER_CANCELED' });
+    }
+  });
+  assert.strictEqual(calls, 2);
+  assert.deepStrictEqual(cancelled.slice().sort(), [1, 2]);
+  assert.strictEqual(result.finished, 0);
+  assert.strictEqual(result.notDownloaded, 3);
+  assert.strictEqual(result.text, Batch.abortText(0, 3));
+}
+
+async function testAbortSkipsRetryAndRefresh() {
+  const handle = Batch.createAbortHandle();
+  let calls = 0;
+  let refreshes = 0;
+  const result = await run([plainItem('a.jpg', { canRefresh: true, mediaId: '11', postId: '9' })], {
+    signal: handle,
+    maxAttempts: 3,
+    download: async () => {
+      calls += 1;
+      return { ok: false, error: 'NETWORK_FAILED' };
+    },
+    sleep: () => new Promise(() => {
+      handle.abort();
+    }),
+    refreshUrl: async () => {
+      refreshes += 1;
+      return 'https://cdn.example/fresh.jpg';
+    }
+  });
+  assert.strictEqual(calls, 1);
+  assert.strictEqual(refreshes, 0);
+  assert.strictEqual(result.aborted, true);
+  assert.strictEqual(result.finished, 0);
+  assert.strictEqual(result.notDownloaded, 1);
+  assert.strictEqual(result.text, Batch.abortText(0, 1));
+  assert.ok(result.text.indexOf('http') === -1);
+  assert.ok(result.text.indexOf('fresh.jpg') === -1);
+}
+
+async function testBrowserCancelIsNotBatchAbort() {
+  let calls = 0;
+  const result = await run([plainItem('a.jpg', { canRefresh: true, mediaId: '11', postId: '9' })], {
+    download: async () => {
+      calls += 1;
+      return { ok: true, id: 7 };
+    },
+    wait: async () => ({ ok: false, error: 'USER_CANCELED' }),
+    refreshUrl: async () => 'https://cdn.example/should-not-refresh.jpg'
+  });
+  assert.strictEqual(calls, 1);
+  assert.strictEqual(result.aborted, undefined);
+  assert.ok(result.text.indexOf('已中止下載') === -1);
+  assert.ok(result.text.indexOf('a.jpg：下載已取消（USER_CANCELED）') !== -1);
+  assert.strictEqual(result.failed.length, 1);
+  assert.ok(result.text.indexOf('http') === -1);
+}
+
 const popupJs = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
 const popupHtml = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
 const stage = fs.readFileSync(path.join(root, 'scripts/stage-firefox.py'), 'utf8');
@@ -567,6 +773,21 @@ assert.ok(progressClearedAt !== -1);
 assert.ok(resultStatusAt > progressClearedAt);
 assert.ok(!popupJs.includes('failedCount'));
 assert.ok(stage.includes('download-batch.js'));
+assert.ok(popupHtml.includes('id="abort-download-btn"'));
+assert.ok(popupHtml.includes('>中止下載</button>'));
+const progressAt = popupHtml.indexOf('id="download-progress"');
+const abortAt = popupHtml.indexOf('id="abort-download-btn"');
+const previewAt = popupHtml.indexOf('id="preview-container"');
+assert.ok(progressAt !== -1 && abortAt > progressAt && abortAt < previewAt);
+assert.ok(popupHtml.includes('id="duplicate-cancel-btn"'));
+assert.ok(popupJs.includes('createAbortHandle'));
+assert.ok(popupJs.includes('cancelChromeDownload'));
+assert.ok(popupJs.includes('chrome.downloads.cancel'));
+assert.ok(popupJs.includes('signal: activeAbort'));
+assert.ok(popupJs.includes('result.aborted'));
+assert.ok(popupJs.includes('正在中止下載…'));
+assert.ok(popupJs.includes('if (!aborted)'));
+assert.ok(popupJs.includes("conflictAction: action"));
 assert.ok(Batch.isNonImageBody('text/html; charset=utf-8'));
 assert.ok(!Batch.isNonImageBody('image/jpeg'));
 assert.ok(!Batch.isNonImageBody(''));
@@ -585,6 +806,12 @@ testSuccessAfterRefresh()
   .then(testConcurrency)
   .then(testProgressStaysQuietOnSuccess)
   .then(testLiveProgressNamesBytesAndRetries)
+  .then(testAbortBeforeStartDownloadsNothing)
+  .then(testAbortStopsFurtherFilesAndCancelsInflight)
+  .then(testAbortKeepsFinishedOverwriteAndSkipsTheRest)
+  .then(testAbortCancelsEveryInflightDownload)
+  .then(testAbortSkipsRetryAndRefresh)
+  .then(testBrowserCancelIsNotBatchAbort)
   .then(() => {
     console.log('download batch tests passed');
   })
