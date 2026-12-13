@@ -18,6 +18,12 @@
 // otherwise the displayed derivative is kept. Videos, archives, ads, and
 // other documents are dropped. A tiny thumb is not queued when a larger
 // original is present. Missing a strange page is preferred over saving HTML.
+//
+// A Piwigo category or flat listing also contributes the other pages of
+// that same album. Pagination is `/start-<offset>` on the open section
+// (`category/<id>` or `categories/flat`). Other albums, picture pages,
+// sort orders, and display or language links are not followed. At most
+// 20 pages are used, the open page plus the nearest others.
 (function (root) {
   const IMAGE_EXT = {
     avif: 1, bmp: 1, gif: 1, heic: 1, heif: 1, jfif: 1, jpe: 1, jpeg: 1, jpg: 1,
@@ -57,6 +63,9 @@
     'outbrain.com', 'criteo.com', 'scorecardresearch.com'
   ];
   const MAX_PROBES = 30;
+  // Pages of the open Piwigo album, including the page already on screen.
+  const MAX_GALLERY_PAGES = 20;
+  const MAX_LISTING_SPAN = 5000;
   const GALLERY_MARKER = /(?:^|[\s_-])(gallery|lightbox|photoswipe|fancybox|lightgallery|glightbox|justified|masonry|album|thumbnails|image-grid|photo-grid|post-images)(?:$|[\s_-])/i;
 
   function decodeEntities(text) {
@@ -840,8 +849,17 @@
     return list;
   }
 
-  function summaryNotice(skipped, pending, thumbs) {
+  function summaryNotice(skipped, pending, thumbs, pages) {
     const parts = [];
+    const info = pages || {};
+    if (info.failed) parts.push('有 ' + info.failed + ' 頁無法讀取，已略過');
+    if (info.included > 1) {
+      if (info.capped) {
+        parts.push('同一相簿共 ' + info.total + ' 頁，已載入目前頁附近的 ' + info.included + ' 頁（上限 ' + (info.limit || MAX_GALLERY_PAGES) + ' 頁）');
+      } else {
+        parts.push('已一併載入同一相簿的 ' + info.included + ' 頁');
+      }
+    }
     if (skipped) parts.push('已略過 ' + skipped + ' 個非圖片連結（網頁、廣告或非圖片檔）');
     if (thumbs) parts.push('已略過 ' + thumbs + ' 個只有縮圖、沒有較大原圖的項目');
     if (pending) parts.push('另有 ' + pending + ' 個其他網站的網頁需要授權後才能確認');
@@ -1200,8 +1218,231 @@
     return openers;
   }
 
+  function scrubQuery(query) {
+    const text = String(query || '').replace(/^\?/, '');
+    if (!text) return '';
+    const parts = text.split('&');
+    const kept = [];
+    for (let i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      let key = parts[i].split('=')[0] || '';
+      try { key = decodeURIComponent(key.replace(/\+/g, ' ')); } catch (e) {}
+      if (/token|signature|sig|jwt|auth|expires|session|pwg_id|password/i.test(key)) continue;
+      kept.push(parts[i]);
+    }
+    return kept.join('&');
+  }
+
+  function decodeRoute(text) {
+    const raw = String(text || '').replace(/\/+$/, '');
+    try { return decodeURIComponent(raw); } catch (e) { return raw; }
+  }
+
+  function isAlbumSection(section) {
+    const text = String(section || '').replace(/^\/+/, '').replace(/\/+$/, '');
+    if (/^categories\/flat$/i.test(text)) return true;
+    if (/^categor(?:y|ies)\/\d+(?:-[^/]+)?$/i.test(text)) return true;
+    return false;
+  }
+
+  // Piwigo puts the route in the query: index.php?/categories/flat/start-4122.
+  // Rewritten installs use /category/<id>/start-<offset> in the path. A
+  // picture page, another album, or a sort/display/language link does not
+  // match. Offset 0 is the first page, whose URL omits /start-0.
+  function piwigoListing(url) {
+    let parsed;
+    try { parsed = new URL(url); } catch (e) { return null; }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const search = parsed.search || '';
+    let route = '';
+    let extra = '';
+    let mode = '';
+    let pathPrefix = '';
+    if (search.length > 2 && search.charAt(1) === '/') {
+      const raw = search.slice(2);
+      const amp = raw.indexOf('&');
+      route = amp >= 0 ? raw.slice(0, amp) : raw;
+      extra = amp >= 0 ? raw.slice(amp + 1) : '';
+      mode = 'query';
+      pathPrefix = parsed.pathname || '';
+    } else {
+      const path = (parsed.pathname || '').replace(/\/+$/, '');
+      if (/picture\.php$/i.test(path)) return null;
+      const idx = path.search(/\/categor(?:y|ies)(?:\/|$)/i);
+      if (idx < 0) return null;
+      route = path.slice(idx + 1);
+      extra = search.replace(/^\?/, '');
+      mode = 'path';
+      pathPrefix = path.slice(0, idx);
+    }
+    route = decodeRoute(route);
+    const start = /^(.*)\/start-(\d+)$/i.exec(route);
+    const section = (start ? start[1] : route).replace(/\/+$/, '');
+    if (!isAlbumSection(section)) return null;
+    const offset = start ? parseInt(start[2], 10) : 0;
+    if (!(offset >= 0) || offset > 10000000) return null;
+    return {
+      origin: parsed.origin,
+      mode: mode,
+      pathPrefix: pathPrefix,
+      section: section,
+      extra: scrubQuery(extra),
+      offset: offset
+    };
+  }
+
+  function listingKey(info) {
+    return [
+      info.origin,
+      info.mode,
+      info.pathPrefix,
+      info.section.toLowerCase(),
+      info.extra
+    ].join('\n');
+  }
+
+  function joinListingPath(prefix, route) {
+    if (!prefix) return '/' + route;
+    return prefix.replace(/\/+$/, '') + '/' + route;
+  }
+
+  function buildListingUrl(info, offset) {
+    const route = offset > 0 ? info.section + '/start-' + offset : info.section;
+    if (info.mode === 'query') {
+      let href = info.origin + info.pathPrefix + '?/' + route;
+      if (info.extra) href += '&' + info.extra;
+      return href;
+    }
+    let href = info.origin + joinListingPath(info.pathPrefix, route);
+    if (info.extra) href += '?' + info.extra;
+    return href;
+  }
+
+  function galleryPageOffset(url) {
+    const info = piwigoListing(url);
+    return info ? info.offset : 0;
+  }
+
+  function sameGalleryListing(a, b) {
+    const left = piwigoListing(a);
+    const right = piwigoListing(b);
+    if (!left || !right) return false;
+    return listingKey(left) === listingKey(right);
+  }
+
+  function knownOffsets(pageUrl, hrefs) {
+    const current = piwigoListing(pageUrl);
+    if (!current) return null;
+    const key = listingKey(current);
+    const seen = {};
+    seen[current.offset] = true;
+    const list = hrefs || [];
+    for (let i = 0; i < list.length; i++) {
+      const abs = absolutize(list[i], pageUrl);
+      if (!abs || !isSameOrigin(abs, pageUrl)) continue;
+      const info = piwigoListing(abs);
+      if (!info || listingKey(info) !== key) continue;
+      seen[info.offset] = true;
+    }
+    const offsets = [];
+    for (const keyOffset in seen) offsets.push(parseInt(keyOffset, 10));
+    offsets.sort((a, b) => a - b);
+    return { current: current, offsets: offsets };
+  }
+
+  function fillOffsets(known) {
+    if (!known || known.length < 2) return known ? known.slice() : [];
+    let step = 0;
+    for (let i = 1; i < known.length; i++) {
+      const diff = known[i] - known[i - 1];
+      if (diff > 0 && (step === 0 || diff < step)) step = diff;
+    }
+    if (step <= 0) return known.slice();
+    const min = known[0];
+    const max = known[known.length - 1];
+    for (let i = 0; i < known.length; i++) {
+      if ((known[i] - min) % step !== 0) return known.slice();
+    }
+    const count = ((max - min) / step) + 1;
+    if (count > MAX_LISTING_SPAN || count < known.length) return known.slice();
+    const out = [];
+    for (let offset = min; offset <= max; offset += step) out.push(offset);
+    return out;
+  }
+
+  function chooseNearest(offsets, current, limit) {
+    const pool = offsets.slice();
+    if (pool.indexOf(current) === -1) pool.push(current);
+    pool.sort((a, b) => {
+      const da = Math.abs(a - current);
+      const db = Math.abs(b - current);
+      if (da !== db) return da - db;
+      return b - a;
+    });
+    return pool.slice(0, limit);
+  }
+
+  function planGalleryPages(pageUrl, hrefs) {
+    const empty = {
+      urls: [],
+      included: 1,
+      total: 1,
+      capped: false,
+      limit: MAX_GALLERY_PAGES
+    };
+    const found = knownOffsets(pageUrl, hrefs);
+    if (!found || found.offsets.length < 2) return empty;
+    const filled = fillOffsets(found.offsets);
+    const chosen = chooseNearest(filled, found.current.offset, MAX_GALLERY_PAGES);
+    chosen.sort((a, b) => a - b);
+    const urls = [];
+    for (let i = 0; i < chosen.length; i++) {
+      if (chosen[i] === found.current.offset) continue;
+      const href = buildListingUrl(found.current, chosen[i]);
+      if (!href || !isSameOrigin(href, pageUrl)) continue;
+      urls.push(href);
+    }
+    return {
+      urls: urls,
+      included: urls.length + 1,
+      total: filled.length,
+      capped: filled.length > urls.length + 1,
+      limit: MAX_GALLERY_PAGES
+    };
+  }
+
+  function combinePageImages(groups) {
+    const images = [];
+    const probes = [];
+    const seen = {};
+    let skipped = 0;
+    let thumbs = 0;
+    const list = groups || [];
+    for (let i = 0; i < list.length; i++) {
+      const group = list[i] || {};
+      skipped += group.skipped || 0;
+      thumbs += group.thumbs || 0;
+      const found = group.images || [];
+      for (let j = 0; j < found.length; j++) {
+        const key = canonical(found[j]);
+        if (!key || seen[key]) continue;
+        seen[key] = true;
+        images.push(found[j]);
+      }
+      const pending = group.probes || [];
+      for (let j = 0; j < pending.length; j++) {
+        const key = canonical(pending[j]);
+        if (!key || seen[key]) continue;
+        seen[key] = true;
+        probes.push(pending[j]);
+      }
+    }
+    return { images: images, probes: probes, skipped: skipped, thumbs: thumbs };
+  }
+
   root.GalleryScan = {
     MAX_PROBES: MAX_PROBES,
+    MAX_GALLERY_PAGES: MAX_GALLERY_PAGES,
     originMatchPattern: originMatchPattern,
     isSameOrigin: isSameOrigin,
     canonical: canonical,
@@ -1221,6 +1462,10 @@
     uniqueFilenames: uniqueFilenames,
     summaryNotice: summaryNotice,
     collectOpeners: collectOpeners,
-    isOpenerElement: isOpenerElement
+    isOpenerElement: isOpenerElement,
+    galleryPageOffset: galleryPageOffset,
+    sameGalleryListing: sameGalleryListing,
+    planGalleryPages: planGalleryPages,
+    combinePageImages: combinePageImages
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

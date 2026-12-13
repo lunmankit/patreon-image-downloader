@@ -636,11 +636,133 @@ assert.strictEqual(Scan.acceptVerifiedImage({
 
 assert.ok(Scan.summaryNotice(1, 2, 3).indexOf('只有縮圖') !== -1);
 assert.ok(Scan.summaryNotice(1, 2, 3).indexOf('需要授權') !== -1);
+assert.strictEqual(Scan.MAX_GALLERY_PAGES, 20);
+
+const flatHrefs = [
+  'index.php?/categories',
+  'index.php?/category/3',
+  'index.php?/category/82',
+  'index.php?/most_visited',
+  'index.php?/recent_pics',
+  'picture.php?/1680/categories',
+  'index.php?/categories/flat/start-4122&image_order=0',
+  'index.php?/categories/flat/start-4122&display=square',
+  'index.php?/categories/flat/start-4122&lang=zh_CN',
+  'index.php?/categories/flat',
+  'index.php?/categories/flat/start-4113',
+  'index.php?/categories/flat/start-4104',
+  'index.php?/categories/flat/start-4131',
+  'index.php?/categories/flat/start-4140',
+  'index.php?/categories/flat/start-5787'
+];
+const flatPlan = Scan.planGalleryPages(piwigoPage, flatHrefs);
+assert.strictEqual(flatPlan.capped, true);
+assert.strictEqual(flatPlan.total, 644);
+assert.strictEqual(flatPlan.included, 20);
+assert.strictEqual(flatPlan.limit, 20);
+assert.strictEqual(flatPlan.urls.length, 19);
+const flatOffsets = flatPlan.urls.map((url) => {
+  const match = /\/start-(\d+)$/.exec(url.split('?')[1] || '');
+  assert.ok(match, url);
+  return parseInt(match[1], 10);
+});
+assert.strictEqual(Math.min.apply(null, flatOffsets), 4041);
+assert.strictEqual(Math.max.apply(null, flatOffsets), 4212);
+assert.ok(flatOffsets.indexOf(4122) === -1);
+assert.ok(flatOffsets.indexOf(5787) === -1);
+assert.ok(flatOffsets.indexOf(0) === -1);
+assert.ok(flatPlan.urls.indexOf('https://www.photofrat.com/piwigo/index.php?/categories/flat/start-4131') !== -1);
+flatPlan.urls.forEach((url) => {
+  assert.ok(url.indexOf('/categories/flat/start-') !== -1, url);
+  assert.ok(url.indexOf('category/3') === -1, url);
+  assert.ok(url.indexOf('category/82') === -1, url);
+  assert.ok(url.indexOf('image_order') === -1, url);
+  assert.ok(url.indexOf('display=') === -1, url);
+  assert.ok(url.indexOf('lang=') === -1, url);
+  assert.ok(url.indexOf('picture.php') === -1, url);
+  assert.ok(url.indexOf('most_visited') === -1, url);
+  assert.strictEqual(Scan.sameGalleryListing(url, piwigoPage), true);
+});
+const cappedNote = Scan.summaryNotice(0, 0, 0, flatPlan);
+assert.ok(cappedNote.indexOf('644') !== -1);
+assert.ok(cappedNote.indexOf('20') !== -1);
+assert.ok(cappedNote.indexOf('上限') !== -1);
+
+const tokenPage = piwigoPage + '&token=supersecret&token-hash=abc';
+const tokenPlan = Scan.planGalleryPages(tokenPage, flatHrefs);
+assert.strictEqual(tokenPlan.urls.length, 19);
+assert.ok(JSON.stringify(tokenPlan).indexOf('supersecret') === -1);
+assert.ok(JSON.stringify(tokenPlan).indexOf('token') === -1);
+tokenPlan.urls.forEach((url) => {
+  assert.strictEqual(url.indexOf('?'), url.lastIndexOf('?'));
+  assert.ok(url.indexOf('start-') !== -1 || url.indexOf('/categories/flat') !== -1);
+});
+
+const albumPage = 'https://www.photofrat.com/piwigo/index.php?/category/82/start-9';
+const albumPlan = Scan.planGalleryPages(albumPage, [
+  'index.php?/category/82',
+  'index.php?/category/82/start-18',
+  'index.php?/category/82/start-27',
+  'index.php?/category/3',
+  'index.php?/categories/flat',
+  'index.php?/categories/flat/start-9'
+]);
+assert.strictEqual(albumPlan.capped, false);
+assert.strictEqual(albumPlan.total, 4);
+assert.strictEqual(albumPlan.included, 4);
+same(albumPlan.urls, [
+  'https://www.photofrat.com/piwigo/index.php?/category/82',
+  'https://www.photofrat.com/piwigo/index.php?/category/82/start-18',
+  'https://www.photofrat.com/piwigo/index.php?/category/82/start-27'
+]);
+const albumNote = Scan.summaryNotice(0, 0, 0, albumPlan);
+assert.ok(albumNote.indexOf('4 頁') !== -1);
+assert.ok(albumNote.indexOf('上限') === -1);
+
+assert.strictEqual(Scan.planGalleryPages(piwigoPicture, flatHrefs).urls.length, 0);
+assert.strictEqual(Scan.planGalleryPages(
+  'https://www.photofrat.com/piwigo/index.php?/categories',
+  flatHrefs
+).urls.length, 0);
+assert.strictEqual(Scan.planGalleryPages('https://gallery.example/set?page=2', [
+  'https://gallery.example/set?page=1',
+  'https://gallery.example/set?page=3',
+  'https://gallery.example/other?page=2'
+]).urls.length, 0);
+assert.strictEqual(Scan.planGalleryPages(piwigoPage, [
+  'index.php?/categories/flat/start-4131'
+]).total, 2);
+
+const nextPage = el('div', {}, [
+  el('img', { src: 'themes/default/images/ajax_loader.gif' }),
+  el('ul', { class: 'thumbnails' }, [
+    piwigoItem('1672', '20211123215412-62ae7e32'),
+    piwigoItem('1680', '20211123215424-d4c791f3')
+  ])
+]);
+const nextFound = Scan.resolveOpeners(Scan.collectOpeners(nextPage), piwigoPage.replace('start-4122', 'start-4131'));
+const combined = Scan.combinePageImages([nextFound, piwigoFound]);
+same(combined.images, [
+  'https://www.photofrat.com/piwigo/upload/2021/11/23/20211123215412-62ae7e32.jpg',
+  'https://www.photofrat.com/piwigo/upload/2021/11/23/20211123215424-d4c791f3.jpg',
+  'https://www.photofrat.com/piwigo/upload/2021/11/23/20211123215423-f501e751.jpg',
+  'https://www.photofrat.com/piwigo/upload/2021/11/23/20211123215421-37f8bb1a.jpg',
+  'https://www.photofrat.com/piwigo/upload/2021/11/23/20211123215420-b72e6b9d.jpg'
+]);
+combined.images.forEach((url) => {
+  assert.ok(url.indexOf('ajax_loader') === -1);
+  assert.ok(url.indexOf('-th.') === -1);
+});
+assert.strictEqual(combined.images.length, 5);
 
 const contentJs = fs.readFileSync(path.join(root, 'gallery-content.js'), 'utf8');
 const backgroundJs = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
 assert.ok(contentJs.includes('正在確認網頁連結'));
 assert.ok(contentJs.includes('正在讀取圖片尺寸'));
+assert.ok(contentJs.includes('planGalleryPages'));
+assert.ok(contentJs.includes('combinePageImages'));
+assert.ok(contentJs.includes('正在載入同一相簿的其他頁面'));
+assert.ok(contentJs.includes('sameGalleryListing'));
 assert.ok(backgroundJs.includes('interpretHead'));
 assert.ok(backgroundJs.includes("'HEAD'"));
 assert.ok(backgroundJs.includes('acceptVerifiedImage'));
@@ -648,8 +770,8 @@ assert.ok(backgroundJs.includes("decision.status !== 'verify'"));
 
 const chromeManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const firefoxManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.firefox.json'), 'utf8'));
-assert.strictEqual(chromeManifest.version, '1.18');
-assert.strictEqual(firefoxManifest.version, '1.18');
+assert.strictEqual(chromeManifest.version, '1.19');
+assert.strictEqual(firefoxManifest.version, '1.19');
 assert.deepStrictEqual(chromeManifest.optional_host_permissions, ['https://*/*', 'http://*/*']);
 assert.deepStrictEqual(firefoxManifest.optional_host_permissions, chromeManifest.optional_host_permissions);
 assert.deepStrictEqual(firefoxManifest.background.scripts, ['gallery-scan.js', 'background.js']);
@@ -666,13 +788,17 @@ assert.ok(popupJs.includes("['feed-autoload.js', 'patreon-media.js', 'content.js
 assert.ok(popupJs.includes("['fantia.js', 'content.js']"));
 assert.ok(popupJs.includes('permissions.contains'));
 assert.ok(popupJs.includes('permission.html'));
+assert.ok(popupJs.includes('最多 20 頁'));
+assert.ok(!popupJs.includes('一般圖庫只掃瞄目前頁面'));
 
 const stage = fs.readFileSync(path.join(root, 'scripts/stage-firefox.py'), 'utf8');
 assert.ok(stage.includes('gallery-scan.js'));
 assert.ok(stage.includes('gallery-content.js'));
 assert.ok(stage.includes('permission.html'));
 const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
-assert.ok(readme.includes('v1.18'));
+assert.ok(readme.includes('v1.19'));
+assert.ok(!readme.includes('v1.18'));
+assert.ok(readme.includes('20 pages') || readme.includes('20 頁') || readme.includes('**20 pages**'));
 assert.ok(!readme.includes('v1.17'));
 assert.ok(!readme.includes('v1.16'));
 assert.ok(!readme.includes('v1.15'));
@@ -681,7 +807,7 @@ assert.ok(!readme.includes('v1.13'));
 assert.ok(!readme.includes('v1.12'));
 assert.ok(!readme.includes('v1.11'));
 assert.ok(!readme.includes('v1.10'));
-assert.ok(!readme.includes('v1.9'));
+assert.ok(!/v1\.9(?!\d)/.test(readme));
 assert.ok(!readme.includes('v1.8'));
 
 console.log('gallery-scan.test.js ok');

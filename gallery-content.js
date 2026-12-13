@@ -3,6 +3,8 @@
 // worker to probe pages that might be a single photo. Does not call
 // window.open and does not create visible tabs. A page whose photo URL
 // appears only after a client-side navigation is skipped.
+// On a Piwigo album listing, other pages of that same album are fetched
+// and scanned the same way, up to GalleryScan.MAX_GALLERY_PAGES.
 (async () => {
   function send(msg) {
     try {
@@ -76,6 +78,48 @@
     });
   }
 
+  function anchorHrefs(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+    const nodes = doc.querySelectorAll('a[href]');
+    const hrefs = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const href = nodes[i].getAttribute ? nodes[i].getAttribute('href') : '';
+      if (href) hrefs.push(href);
+    }
+    return hrefs;
+  }
+
+  async function fetchListingHtml(scan, url) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = setTimeout(() => {
+      if (controller) {
+        try { controller.abort(); } catch (e) {}
+      }
+    }, 8000);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        redirect: 'follow',
+        credentials: 'same-origin',
+        signal: controller ? controller.signal : undefined,
+        headers: { 'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1' }
+      });
+      if (!res || !res.ok) return null;
+      const finalUrl = res.url || url;
+      if (typeof scan.sameGalleryListing === 'function' && !scan.sameGalleryListing(finalUrl, url)) return null;
+      if (typeof scan.galleryPageOffset === 'function' && scan.galleryPageOffset(finalUrl) !== scan.galleryPageOffset(url)) return null;
+      const type = String(res.headers.get('content-type') || '').toLowerCase();
+      if (type && type.indexOf('html') === -1 && type.indexOf('xml') === -1) return null;
+      const html = await res.text();
+      if (!html || html.length > 1500000) return null;
+      return { html: html, url: finalUrl };
+    } catch (e) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function probeInChunks(scan, urls) {
     const images = [];
     const pendingUrls = [];
@@ -115,8 +159,46 @@
     }
 
     report('正在掃瞄縮圖與原圖...');
-    const openers = scan.collectOpeners(document);
-    const resolved = scan.resolveOpeners(openers, location.href);
+    const currentResolved = scan.resolveOpeners(scan.collectOpeners(document), location.href);
+    const pagePlan = typeof scan.planGalleryPages === 'function'
+      ? scan.planGalleryPages(location.href, anchorHrefs(document))
+      : { urls: [], included: 1, total: 1, capped: false, limit: 0 };
+    const pageGroups = [{
+      offset: typeof scan.galleryPageOffset === 'function' ? scan.galleryPageOffset(location.href) : 0,
+      resolved: currentResolved
+    }];
+    let failedPages = 0;
+    const extraUrls = pagePlan.urls || [];
+    if (extraUrls.length) {
+      let finished = 0;
+      await mapPool(extraUrls, 4, async (url) => {
+        const loaded = await fetchListingHtml(scan, url);
+        finished += 1;
+        report('正在載入同一相簿的其他頁面 ' + finished + ' / ' + extraUrls.length + '...');
+        if (!loaded || typeof DOMParser !== 'function') {
+          failedPages += 1;
+          return;
+        }
+        let parsed = null;
+        try {
+          parsed = new DOMParser().parseFromString(loaded.html, 'text/html');
+        } catch (e) {
+          parsed = null;
+        }
+        if (!parsed) {
+          failedPages += 1;
+          return;
+        }
+        pageGroups.push({
+          offset: scan.galleryPageOffset(loaded.url || url),
+          resolved: scan.resolveOpeners(scan.collectOpeners(parsed), loaded.url || url)
+        });
+      });
+    }
+    pageGroups.sort((a, b) => a.offset - b.offset);
+    const resolved = typeof scan.combinePageImages === 'function'
+      ? scan.combinePageImages(pageGroups.map((group) => group.resolved))
+      : currentResolved;
     let probe = { images: [], skipped: 0, pendingUrls: [] };
     if (resolved.probes.length) {
       probe = await probeInChunks(scan, resolved.probes);
@@ -154,7 +236,14 @@
 
     const skipped = (resolved.skipped || 0) + (probe.skipped || 0);
     const pendingUrls = probe.pendingUrls || [];
-    const notice = scan.summaryNotice(skipped, pendingUrls.length, resolved.thumbs || 0);
+    const loadedPages = Math.max(1, (pagePlan.included || 1) - failedPages);
+    const notice = scan.summaryNotice(skipped, pendingUrls.length, resolved.thumbs || 0, {
+      included: loadedPages,
+      total: pagePlan.total || loadedPages,
+      capped: !!pagePlan.capped,
+      limit: pagePlan.limit || scan.MAX_GALLERY_PAGES || 0,
+      failed: failedPages
+    });
     const stored = {
       pageUrl: location.href,
       at: Date.now(),

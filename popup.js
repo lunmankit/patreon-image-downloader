@@ -131,7 +131,7 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
   autoLoadCb.disabled = kind === 'generic';
   if (autoLoadRow) {
     autoLoadRow.classList.toggle('disabled', kind === 'generic');
-    autoLoadRow.title = kind === 'generic' ? '一般圖庫只掃瞄目前頁面，不會自動翻頁' : '';
+    autoLoadRow.title = kind === 'generic' ? '同一相簿的其他分頁會在掃瞄時載入（最多 20 頁）。此選項的自動滾動只用於 Patreon 與 Fantia。' : '';
   }
   const supported = kind === 'patreon' || kind === 'fantia';
   updateFolderUi();
