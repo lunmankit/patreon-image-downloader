@@ -7,6 +7,7 @@
 // and event pages do not provide importScripts.
 if (typeof importScripts === 'function') {
   try { importScripts('gallery-scan.js'); } catch (e) {}
+  try { importScripts('scan-command.js'); } catch (e) {}
 }
 const ICON_SETS = {
   default: {
@@ -27,6 +28,9 @@ const ICON_SETS = {
 };
 
 let completeResetTimer = null;
+let ownedScanTabId = 0;
+let ownedState = null;
+let scanTimer = null;
 
 function isSupportedUrl(url) {
   if (!url) return false;
@@ -112,8 +116,146 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
 });
 
+function rememberShortcut(state) {
+  ownedState = state;
+  if (!chrome.storage || !chrome.storage.session || typeof chrome.storage.session.set !== 'function') return;
+  invokeChrome(chrome.storage.session.set.bind(chrome.storage.session), [{ shortcutScan: state }]).then(function () {});
+}
+
+function disarmScan(tabId) {
+  if (tabId && ownedScanTabId && ownedScanTabId !== tabId) return;
+  ownedScanTabId = 0;
+  if (scanTimer) {
+    clearTimeout(scanTimer);
+    scanTimer = null;
+  }
+}
+
+function armScanTimeout(tabId) {
+  if (scanTimer) clearTimeout(scanTimer);
+  scanTimer = setTimeout(function () {
+    scanTimer = null;
+    if (ownedScanTabId !== tabId) return;
+    ownedScanTabId = 0;
+    const scan = globalThis.ScanCommand;
+    if (!scan || !ownedState) return;
+    rememberShortcut(scan.noteError(ownedState, '回應逾時，請重新整理頁面後再試。'));
+  }, 60000);
+}
+
+function captureShortcutMessage(msg, sender) {
+  const scan = globalThis.ScanCommand;
+  if (!scan || !ownedScanTabId || !ownedState) return;
+  const tab = sender && sender.tab;
+  if (!tab || tab.id !== ownedScanTabId) return;
+  if (msg.type === 'STATUS_UPDATE') {
+    rememberShortcut(scan.noteStatus(ownedState, msg.text));
+    return;
+  }
+  if (msg.type === 'SCAN_COMPLETE') {
+    ownedScanTabId = 0;
+    if (scanTimer) {
+      clearTimeout(scanTimer);
+      scanTimer = null;
+    }
+    rememberShortcut(scan.noteComplete(ownedState, msg));
+  }
+}
+
+async function tabForCommand(tab) {
+  if (tab && tab.id && tab.url) return tab;
+  if (tab && tab.id) {
+    const full = await getTab(tab.id);
+    if (full && full.id) return full;
+  }
+  return queryActiveTab();
+}
+
+function openActionPopup() {
+  try {
+    if (!chrome.action || typeof chrome.action.openPopup !== 'function') return;
+    const opened = chrome.action.openPopup();
+    if (opened && typeof opened.then === 'function') opened.then(function () {}, function () {});
+  } catch (e) {}
+}
+
+async function beginShortcutScan(commandTab) {
+  const scan = globalThis.ScanCommand;
+  if (!scan) return;
+  try {
+    const tab = await tabForCommand(commandTab);
+    if (!tab || !tab.id) {
+      rememberShortcut(scan.noteError(scan.emptyState(null), '無法存取當前分頁。'));
+      return;
+    }
+    const kind = scan.pageKind(tab.url);
+    const state = scan.emptyState(tab);
+    if (!kind) {
+      rememberShortcut(scan.noteError(state, '請先開啟 Patreon、Fantia，或含縮圖的圖庫頁面再執行掃瞄。'));
+      return;
+    }
+    ownedScanTabId = tab.id;
+    rememberShortcut(state);
+    armScanTimeout(tab.id);
+
+    if (kind === 'generic') {
+      const pattern = globalThis.GalleryScan && typeof GalleryScan.originMatchPattern === 'function'
+        ? GalleryScan.originMatchPattern(tab.url)
+        : '';
+      const allowed = pattern ? await containsOrigin(pattern) : false;
+      if (!allowed) {
+        disarmScan(tab.id);
+        rememberShortcut(scan.noteNeedsPermission(ownedState || state));
+        const permissionUrl = chrome.runtime.getURL('permission.html')
+          + '?tabId=' + encodeURIComponent(String(tab.id))
+          + '&pageUrl=' + encodeURIComponent(tab.url || '');
+        await invokeChrome(chrome.windows.create.bind(chrome.windows), [{
+          url: permissionUrl,
+          type: 'popup',
+          width: 440,
+          height: 340,
+          focused: true
+        }]);
+        return;
+      }
+    }
+
+    const files = scan.filesForKind(kind);
+    const injected = await invokeChrome(chrome.scripting.executeScript.bind(chrome.scripting), [{
+      target: { tabId: tab.id },
+      files: files
+    }]);
+    if (!injected.ok && ownedScanTabId === tab.id) {
+      disarmScan(tab.id);
+      rememberShortcut(scan.noteError(ownedState || state, injected.message || '未知錯誤'));
+    }
+  } catch (e) {
+    const current = ownedScanTabId;
+    disarmScan(current);
+    rememberShortcut(scan.noteError(ownedState || scan.emptyState(null), (e && e.message) || '未知錯誤'));
+  }
+}
+
+function onShortcutCommand(command, tab) {
+  const scan = globalThis.ScanCommand;
+  if (!scan || command !== scan.COMMAND_NAME) return;
+  // Called synchronously so the browser still counts this as the shortcut gesture.
+  // openPopup is best-effort: Chrome 127+ and Firefox 140 can open the toolbar
+  // popup from a command, and an already-open popup or an older browser rejects it.
+  // The scan does not wait on that call.
+  openActionPopup();
+  return beginShortcutScan(tab);
+}
+
+if (chrome.commands && chrome.commands.onCommand && typeof chrome.commands.onCommand.addListener === 'function') {
+  chrome.commands.onCommand.addListener(onShortcutCommand);
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
+  if (msg.type === 'STATUS_UPDATE' || msg.type === 'SCAN_COMPLETE') {
+    captureShortcutMessage(msg, sender);
+  }
 
   if (msg.type === 'DOWNLOAD_COMPLETE') {
     const tabId = sender.tab?.id;

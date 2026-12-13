@@ -17,6 +17,13 @@
 // the relative path is sanitized per segment first, and one failure is
 // tried again under a different safe path. The media URL is not refreshed
 // for that error, and the same bad path is not repeated.
+//
+// Abort (createAbortHandle) stops workers from taking further files and
+// asks the caller to cancel downloads still in progress. Files that already
+// finished stay in `saved`. The summary counts those as finished and every
+// other file in the batch as not downloaded. That summary has no media URL.
+// A download the user cancels in the browser, without this handle, is still
+// a normal permanent failure.
 (function (root) {
   const MAX_ATTEMPTS = 3;
   const DEFAULT_CONCURRENCY = 3;
@@ -290,6 +297,54 @@
     return failureSummary(failed);
   }
 
+  function abortText(finished, notDownloaded) {
+    const done = Math.max(0, Number(finished) || 0);
+    const skipped = Math.max(0, Number(notDownloaded) || 0);
+    return '已中止下載。已完成 ' + done + ' 個檔案，未下載 ' + skipped + ' 個。';
+  }
+
+  function createAbortHandle() {
+    let aborted = false;
+    const listeners = [];
+    return {
+      get aborted() { return aborted; },
+      abort: function () {
+        if (aborted) return;
+        aborted = true;
+        const pending = listeners.splice(0, listeners.length);
+        for (let i = 0; i < pending.length; i++) {
+          try { pending[i](); } catch (e) {}
+        }
+      },
+      onAbort: function (fn) {
+        if (typeof fn !== 'function') return;
+        if (aborted) {
+          try { fn(); } catch (e) {}
+          return;
+        }
+        listeners.push(fn);
+      }
+    };
+  }
+
+  function abortRequested(options) {
+    return !!(options && typeof options.isAborted === 'function' && options.isAborted());
+  }
+
+  function abortedItem(item) {
+    return { ok: false, aborted: true, filename: displayName(item) };
+  }
+
+  async function releaseDownload(started, options) {
+    if (!started || !started.ok || started.id == null) return;
+    if (typeof options.untrack === 'function') {
+      try { options.untrack(started.id); } catch (e) {}
+    }
+    if (typeof options.cancel === 'function') {
+      try { await options.cancel(started.id); } catch (e) {}
+    }
+  }
+
   function sanitizeDownloadPath(value) {
     const api = root.DownloadPath;
     if (api && typeof api.sanitizeRelativePath === 'function') return api.sanitizeRelativePath(value);
@@ -346,6 +401,7 @@
     }
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (abortRequested(opts)) return abortedItem(item);
       if (!isHttpUrl(url)) {
         lastInfo = classifyDownloadError('Invalid URL');
       } else {
@@ -360,6 +416,10 @@
           started = { ok: false, error: (e && e.message) || String(e) };
         }
         if (tried.indexOf(url) === -1) tried.push(url);
+        if (abortRequested(opts)) {
+          await releaseDownload(started, opts);
+          return abortedItem(item);
+        }
         if (!started || !started.ok) {
           lastInfo = classifyDownloadError((started && started.error) || '下載沒有開始');
           if (adoptSafeFilename()) {
@@ -367,6 +427,11 @@
             continue;
           }
         } else {
+          if (typeof opts.track === 'function') opts.track(started.id);
+          if (abortRequested(opts)) {
+            await releaseDownload(started, opts);
+            return abortedItem(item);
+          }
           let finished = null;
           try {
             finished = await opts.wait(started.id, function (info) {
@@ -375,11 +440,16 @@
             });
           } catch (e) {
             finished = { ok: false, error: (e && e.message) || String(e) };
+          } finally {
+            if (typeof opts.untrack === 'function' && started.id != null) {
+              try { opts.untrack(started.id); } catch (e) {}
+            }
           }
           const badBody = !!(finished && finished.ok && isNonImageBody(finished.mime));
           if (finished && finished.ok && !badBody) {
             return { ok: true, filename: displayName(item), savedPath: saveAs };
           }
+          if (abortRequested(opts)) return abortedItem(item);
           lastInfo = classifyDownloadError(
             badBody ? 'SERVER_BAD_CONTENT' : ((finished && finished.error) || 'interrupted')
           );
@@ -398,6 +468,7 @@
           if (giveUp) break;
           if (typeof opts.noteRetry === 'function') opts.noteRetry();
           if (recoveryNow.waitMs && typeof opts.sleep === 'function') await opts.sleep(recoveryNow.waitMs);
+          if (abortRequested(opts)) return abortedItem(item);
           if (recoveryNow.action === 'refresh' && typeof opts.refreshUrl === 'function') {
             await applyRefresh(opts, item, tried, function (next) { url = next; });
           }
@@ -405,15 +476,18 @@
         }
       }
 
+      if (abortRequested(opts)) return abortedItem(item);
       const recovery = planRecovery(lastInfo, attempt + 1, item, maxAttempts);
       if (recovery.action === 'fail') break;
       if (typeof opts.noteRetry === 'function') opts.noteRetry();
       if (recovery.waitMs && typeof opts.sleep === 'function') await opts.sleep(recovery.waitMs);
+      if (abortRequested(opts)) return abortedItem(item);
       if (recovery.action === 'refresh' && typeof opts.refreshUrl === 'function') {
         await applyRefresh(opts, item, tried, function (next) { url = next; });
       }
     }
 
+    if (abortRequested(opts)) return abortedItem(item);
     return {
       ok: false,
       filename: displayName(item),
@@ -445,8 +519,29 @@
     const saved = [];
     let settled = 0;
     const active = new Map();
+    const inflight = new Set();
+
+    function isAborted() {
+      return !!(options.signal && options.signal.aborted);
+    }
+
+    function cancelId(id) {
+      inflight.delete(id);
+      if (typeof options.cancel !== 'function') return;
+      try {
+        const pending = options.cancel(id);
+        if (pending && typeof pending.then === 'function') pending.catch(function () {});
+      } catch (e) {}
+    }
+
+    if (options.signal && typeof options.signal.onAbort === 'function') {
+      options.signal.onAbort(function () {
+        Array.from(inflight).forEach(cancelId);
+      });
+    }
 
     function emit() {
+      if (isAborted()) return;
       if (typeof options.onProgress !== 'function') return;
       const current = [];
       active.forEach(function (entry) {
@@ -465,8 +560,60 @@
       }));
     }
 
+    function abortableSleep(ms) {
+      let timer = null;
+      let settledSleep = false;
+      return new Promise(function (resolve) {
+        const finish = function () {
+          if (settledSleep) return;
+          settledSleep = true;
+          if (timer) clearTimeout(timer);
+          resolve();
+        };
+        const base = typeof options.sleep === 'function' ? options.sleep(ms) : null;
+        if (base && typeof base.then === 'function') base.then(finish, finish);
+        else timer = setTimeout(finish, Number(ms) || 0);
+        if (options.signal && typeof options.signal.onAbort === 'function') {
+          options.signal.onAbort(finish);
+        }
+      });
+    }
+
+    function abortableWait(id, onUpdate) {
+      const waiting = options.wait(id, onUpdate);
+      if (!options.signal || typeof options.signal.onAbort !== 'function') return waiting;
+      return new Promise(function (resolve) {
+        let settledWait = false;
+        const finish = function (value) {
+          if (settledWait) return;
+          settledWait = true;
+          resolve(value || { ok: false, error: 'USER_CANCELED' });
+        };
+        Promise.resolve(waiting).then(
+          function (value) { finish(value); },
+          function (err) { finish({ ok: false, error: (err && err.message) || String(err) }); }
+        );
+        options.signal.onAbort(function () {
+          finish({ ok: false, error: 'USER_CANCELED' });
+        });
+      });
+    }
+
     if (!list.length) {
       return { ok: true, failed: [], succeeded: 0, saved: [], text: SUCCESS_TEXT };
+    }
+
+    if (isAborted()) {
+      return {
+        ok: false,
+        aborted: true,
+        failed: [],
+        succeeded: 0,
+        saved: [],
+        finished: 0,
+        notDownloaded: list.length,
+        text: abortText(0, list.length)
+      };
     }
 
     emit();
@@ -474,6 +621,7 @@
 
     async function worker() {
       while (cursor < list.length) {
+        if (isAborted()) return;
         const index = cursor;
         const item = list[index];
         cursor += 1;
@@ -486,6 +634,14 @@
         active.set(index, entry);
         emit();
         const outcome = await runOne(item, Object.assign({}, options, {
+          isAborted: isAborted,
+          track: function (id) {
+            if (id == null) return;
+            inflight.add(id);
+          },
+          untrack: function (id) { inflight.delete(id); },
+          sleep: abortableSleep,
+          wait: abortableWait,
           noteRetry: function () {
             entry.retrying = true;
             emit();
@@ -504,18 +660,20 @@
         }));
         active.delete(index);
         settled += 1;
-        if (outcome.ok) {
+        if (outcome && outcome.ok) {
           saved.push({
             index: index,
             filename: outcome.filename,
             path: outcome.savedPath || savePathOf(item)
           });
-        } else {
-          failed.push({
-            filename: outcome.filename,
-            error: outcome.error,
-            detail: outcome.detail
-          });
+        } else if (!outcome || !outcome.aborted) {
+          if (!isAborted()) {
+            failed.push({
+              filename: outcome && outcome.filename,
+              error: outcome && outcome.error,
+              detail: outcome && outcome.detail
+            });
+          }
         }
         emit();
       }
@@ -525,6 +683,20 @@
     const pool = Math.min(concurrency, list.length);
     for (let i = 0; i < pool; i++) workers.push(worker());
     await Promise.all(workers);
+
+    if (isAborted()) {
+      const finished = saved.length;
+      return {
+        ok: false,
+        aborted: true,
+        failed: failed,
+        succeeded: finished,
+        saved: saved,
+        finished: finished,
+        notDownloaded: list.length - finished,
+        text: abortText(finished, list.length - finished)
+      };
+    }
 
     return {
       ok: failed.length === 0,
@@ -567,6 +739,8 @@
     progressText: progressText,
     describeProgress: describeProgress,
     resultText: resultText,
+    abortText: abortText,
+    createAbortHandle: createAbortHandle,
     isNonImageBody: isNonImageBody,
     runDownloadBatch: runDownloadBatch
   };

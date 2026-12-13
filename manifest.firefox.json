@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Patreon & Fantia Image Batch Downloader",
-  "version": "1.19",
+  "version": "1.20",
   "description": "Batch extract and download high-resolution images from Patreon and Fantia posts, and originals from other gallery pages.",
   "browser_specific_settings": {
     "gecko": {
@@ -30,7 +30,7 @@
     "http://*/*"
   ],
   "background": {
-    "scripts": ["gallery-scan.js", "background.js"]
+    "scripts": ["gallery-scan.js", "scan-command.js", "background.js"]
   },
   "icons": {
     "16": "icons/default16.png",
@@ -44,6 +44,15 @@
       "16": "icons/default16.png",
       "48": "icons/default48.png",
       "128": "icons/default128.png"
+    }
+  },
+  "commands": {
+    "start-scan": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "mac": "Command+Shift+Y"
+      },
+      "description": "掃瞄目前頁面的圖片"
     }
   }
 }
