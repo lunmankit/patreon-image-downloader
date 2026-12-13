@@ -202,7 +202,7 @@
     const text = String(url || '').trim();
     if (!text) return true;
     if (/^data:/i.test(text)) return true;
-    return /blank\.gif|spacer\.gif|1x1|placeholder|transparent\.gif|pixel\.gif|loading\.gif|spinner|lazy\.gif/i.test(text);
+    return /blank\.gif|spacer\.gif|1x1|placeholder|transparent\.gif|pixel\.gif|loading\.gif|ajax[_-]?loader|spinner|lazy\.gif/i.test(text);
   }
 
   function thumbPenalty(url) {
@@ -439,6 +439,7 @@
     if (/\/(icons?|sprites?|avatars?|emojis?|loading)\//.test(path)) return true;
     const base = path.split('/').pop() || '';
     const stem = base.replace(/\.[a-z0-9]+$/, '');
+    if (/ajax[_-]?loader/i.test(stem)) return true;
     return /^(logo|icon|sprite|avatar|favicon|loading|spinner|spacer|pixel|blank|qrcode|captcha|badge|emoji|facebook|instagram|youtube|twitter|share|menu|hamburger|arrow|next|prev|previous)s?(\d|[-_].*)?$/.test(stem);
   }
 
@@ -561,6 +562,38 @@
     if (sized && PIWIGO_SIZE_RANK[sized[1].toLowerCase()]) return PIWIGO_SIZE_RANK[sized[1].toLowerCase()];
     if (/\.(?:avif|bmp|gif|jpe?g|png|webp)$/i.test(base)) return 100;
     return 0;
+  }
+
+  // Piwigo stores the file at upload/.../name.jpg and the category thumb at
+  // _data/i/upload/.../name-th.jpg (or i.php?/upload/.../name-th.jpg). The
+  // size suffix is one of the derivative codes. Returning the source path
+  // lets the popup list that file without waiting on a picture.php probe.
+  function piwigoOriginalRef(raw) {
+    const text = cleanCssUrl(raw);
+    if (!text || isPlaceholder(text)) return '';
+    const hash = text.split('#')[0];
+    const qpos = hash.indexOf('?');
+    let path = qpos >= 0 ? hash.slice(0, qpos) : hash;
+    const query = qpos >= 0 ? hash.slice(qpos + 1) : '';
+    const fromScript = /\/i\.php$/i.test(path) && query.charAt(0) === '/';
+    if (fromScript) path = path.replace(/\/i\.php$/i, '') + query;
+    let source = '';
+    const deriv = /^(.*?)(?:^|\/)_data\/i\/(.+)$/i.exec(path);
+    if (deriv) {
+      const prefix = deriv[1] ? deriv[1].replace(/\/$/, '') + '/' : '';
+      source = prefix + deriv[2];
+    } else if (fromScript && /\/(?:upload|galleries)\//i.test(path)) {
+      source = path;
+    }
+    if (!source) return '';
+    const file = source.split('/').pop() || '';
+    if (!/^\d{14}-[0-9a-f]{8}-(?:th|sq|2s|xs|sm|me|la|xl|xx)\.[a-z0-9]+$/i.test(file)) return '';
+    return source.replace(/-(?:th|sq|2s|xs|sm|me|la|xl|xx)(\.[a-z0-9]+)$/i, '$1');
+  }
+
+  function pushDerivativeOriginal(src, bag) {
+    const original = piwigoOriginalRef(src);
+    if (original) bag.originalUrls.push(original);
   }
 
   function usableDirectImage(url) {
@@ -989,7 +1022,10 @@
       parent = parent.parentElement;
     }
     pushControlSelfUrls(el, targetUrls, bag);
-    for (let m = 0; m < imgs.length; m++) pushElementUrls(imgs[m], bag);
+    for (let m = 0; m < imgs.length; m++) {
+      pushElementUrls(imgs[m], bag);
+      pushDerivativeOriginal(elementAttr(imgs[m], 'src'), bag);
+    }
     return {
       hasThumb: true,
       inChrome: false,
@@ -1062,6 +1098,7 @@
     if (isTinyElement(img) && !hasNamedAttr(img, ORIGINAL_ATTRS)) return null;
     const bag = emptyBag();
     pushElementUrls(img, bag);
+    pushDerivativeOriginal(elementAttr(img, 'src'), bag);
     let node = img.parentElement;
     for (let depth = 0; depth < 3 && node; depth++) {
       const tag = String(node.tagName || '').toUpperCase();
